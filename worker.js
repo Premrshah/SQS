@@ -101,11 +101,18 @@ async function allow(request, env, limiter, what) {
   return { viewer: { id: session.id, username: session.name }, asked };
 }
 
+// Reading the stored directory into memory is most of the work in a request, so the parsed copy
+// is kept between requests for as long as the stored text is unchanged. The fingerprint is taken
+// from the text on every request, so an update or a removal is picked up at once.
+let parsed = { version: null, doc: null };
+
 async function storedDirectory(request, env) {
-  const stored = await env.DIRECTORY.get('directory');
-  if (stored) return stored;
+  let text = await env.DIRECTORY.get('directory');
   // Nothing synced yet: fall back to the fictional demo entries.
-  return (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
+  if (!text) text = await (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
+  const version = versionOf(text);
+  if (parsed.version !== version) parsed = { version, doc: JSON.parse(text) };
+  return parsed;
 }
 
 // One page of summaries: who matches the search, in the order asked for.
@@ -113,14 +120,14 @@ async function directory(request, env) {
   const { refusal, viewer, asked } = await allow(request, env, env.RATE_LIMITER, 'list');
   if (refusal) return refusal;
 
-  const text = await storedDirectory(request, env);
-  const view = listView(JSON.parse(text), viewer, {
+  const { version, doc } = await storedDirectory(request, env);
+  const view = listView(doc, viewer, {
     q: asked.get('q'),
     subject: asked.get('s'),
     sort: asked.get('sort'),
     page: asked.get('page'),
   });
-  return json({ version: versionOf(text), ...view });
+  return json({ version, ...view });
 }
 
 // One person's full intro and contact details, on request and counted separately.
@@ -130,10 +137,10 @@ async function entry(request, env) {
 
   const key = asked.get('key') || '';
   if (!/^\d{1,6}$/.test(key)) return json({ error: 'not_found' }, 404);
-  const text = await storedDirectory(request, env);
+  const { version, doc } = await storedDirectory(request, env);
   // The page's list is out of date: it has to reload before a position means anything.
-  if (asked.get('v') !== versionOf(text)) return json({ error: 'stale' }, 409);
-  const detail = detailView(JSON.parse(text), viewer, Number(key));
+  if (asked.get('v') !== version) return json({ error: 'stale' }, 409);
+  const detail = detailView(doc, viewer, Number(key));
   return detail ? json(detail) : json({ error: 'not_found' }, 404);
 }
 

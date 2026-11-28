@@ -249,6 +249,20 @@ test('a search written into the address is ignored: it has to come from the page
   assert.equal((await (await get(env, '/api/directory?q=older', cookies)).json()).matched, 1);
 });
 
+test('a change to the stored directory shows on the very next request', async (t) => {
+  fakeDiscord(t);
+  let stored = JSON.stringify({ students: [{ id: '1', name: 'Before', intro: 'x' }] });
+  const env = makeEnv({ DIRECTORY: { get: async () => stored } });
+  const { cookies } = await signIn(env, 'member');
+  const names = async () => (await (await get(env, '/api/directory', cookies)).json()).entries.map((person) => person.name);
+
+  assert.deepEqual(await names(), ['Before']);
+  assert.deepEqual(await names(), ['Before']);
+  // Someone is removed and put on the do-not-list list.
+  stored = JSON.stringify({ optOut: ['1'], students: [{ id: '1', name: 'Before', intro: 'x' }, { id: '2', name: 'After', intro: 'y' }] });
+  assert.deepEqual(await names(), ['After']);
+});
+
 test('the list comes a page at a time, filtered and ordered on the server', async (t) => {
   fakeDiscord(t);
   const students = Array.from({ length: 45 }, (_, i) => ({

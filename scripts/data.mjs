@@ -103,7 +103,26 @@ if (command === 'pull') {
     process.exit(1);
   }
 
+  if (where === '--remote' && (directory.demo || directory.students.some((student) => String(student.id).startsWith('demo-')))) {
+    console.error(`Not pushed. ${FILE} holds demo entries, and with demo data the site treats the first entry as the viewer's own. Real data only.`);
+    process.exit(1);
+  }
+
   const previous = readStored();
+  // A push never undoes a removal. Anyone on the stored do-not-list list stays on it and stays out,
+  // even if this copy was made before they were removed.
+  const stayOut = new Set([...(previous ? JSON.parse(previous).optOut || [] : []), ...(directory.optOut || [])]);
+  const removed = directory.students.filter((student) => stayOut.has(student.id) || stayOut.has(student.discord));
+  if (removed.length || stayOut.size !== (directory.optOut || []).length) {
+    directory.optOut = [...stayOut];
+    directory.students = directory.students.filter((student) => !removed.includes(student));
+    for (const student of directory.students) {
+      if (Array.isArray(student.matches)) student.matches = student.matches.filter((id) => !stayOut.has(id));
+    }
+    writeFileSync(FILE, JSON.stringify(directory, null, 2) + '\n');
+    console.log(`Kept ${stayOut.size} on the do-not-list list${removed.length ? ` and left out ${removed.length} entr${removed.length === 1 ? 'y' : 'ies'} this copy still had for them` : ''}.`);
+  }
+
   if (previous && JSON.stringify(JSON.parse(previous)) !== JSON.stringify(directory)) {
     const backupKey = 'backup:' + new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     const backupFile = 'private/.previous.json';
@@ -113,7 +132,7 @@ if (command === 'pull') {
     console.log(`Kept the previous version as "${backupKey}"`);
   }
   kv('put', 'directory', '--path', FILE);
-  console.log(`Pushed ${directory.students.length} students (${where.slice(2)})`);
+  console.log(`Pushed ${directory.students.length} ${directory.students.length === 1 ? 'student' : 'students'} (${where.slice(2)})`);
 } else {
   console.error('Usage: node scripts/data.mjs <pull|push> [--local]');
   process.exit(1);
