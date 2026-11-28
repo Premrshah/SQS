@@ -24,7 +24,7 @@
 
   // The private directory data. Create it once with: npx wrangler kv namespace create DIRECTORY
   "kv_namespaces": [
-    { "binding": "DIRECTORY", "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID" }
+    { "binding": "DIRECTORY", "id": "930dd020ec9944558a5fc4ca797848fc" }
   ],
 
   // Anti-scraping. The list comes a page at a time (searching fetches pages as you type, hence the
