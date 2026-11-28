@@ -24,6 +24,7 @@ intro in full, searchable by subject, with their links and any contact details t
 | `public/index.html` | The directory page. |
 | `public/login.html` | The sign-in page. |
 | `public/privacy.html` | The privacy policy, served at `/privacy` without signing in. |
+| `public/embed.png` | The picture shown when the site's link is pasted somewhere (1200×630). |
 | `public/demo.json` | Fictional entries, shown until real data is synced. Also documents the data shape. |
 | `scripts/data.mjs` | Pulls the directory out of KV and pushes it back (with checks and a backup). |
 | `scripts/mesh.mjs` | Scores every pair of people with the Jev API and writes each person's ranking. |
@@ -39,8 +40,9 @@ entry is whose even after a rename: a handle only identifies entries that were f
 
 ## Against scraping
 
-- Nothing is reachable without signing in, `robots.txt` disallows everything, and every response is
-  marked `noindex`.
+- Nothing is reachable without signing in, `robots.txt` disallows every crawler (only Discord's
+  link-preview fetcher is let in, and it sees the sign-in page like anyone else), and every response
+  is marked `noindex`.
 - Data is only handed to the catalog page's own request. Opening a data address directly, calling it
   from another site, or fetching it with a plain script gets a 403.
 - The list arrives 20 summaries at a time, searched and ordered on the server. A full intro and any

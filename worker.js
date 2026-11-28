@@ -48,6 +48,9 @@ async function route(request, env) {
   switch (url.pathname) {
     case '/':
       return page(request, env, (await readSession(request, env)) ? '/index.html' : '/login.html');
+    case '/embed.png':
+      // The picture for link previews. Public, like the sign-in page it belongs to.
+      return picture(request, env, '/embed.png');
     case '/api/directory':
       return directory(request, env);
     case '/api/entry':
@@ -62,8 +65,12 @@ async function route(request, env) {
     case '/auth/logout':
       return redirect('/', [cookie(SESSION_COOKIE, '', 0, url)]);
     case '/robots.txt':
-      // Crawlers cannot get past sign-in anyway; this tells the polite ones not to try.
-      return new Response('User-agent: *\nDisallow: /\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      // Crawlers cannot get past sign-in anyway; this tells the polite ones not to try. Discord's
+      // link-preview fetcher is let in so a pasted link can show its card (it only ever sees the
+      // sign-in page).
+      return new Response('User-agent: Discordbot\nAllow: /\n\nUser-agent: *\nDisallow: /\n', {
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     default:
       return new Response('Not found.', { status: 404 });
   }
@@ -73,10 +80,17 @@ async function route(request, env) {
 
 async function page(request, env, path) {
   const asset = await env.ASSETS.fetch(new URL(path, request.url));
-  return new Response(asset.body, {
+  // Link-preview tags need full addresses, so the page says __ORIGIN__ and gets this site's own.
+  const html = (await asset.text()).replaceAll('__ORIGIN__', new URL(request.url).origin);
+  return new Response(html, {
     status: asset.status,
     headers: { 'Content-Type': 'text/html; charset=utf-8' },
   });
+}
+
+async function picture(request, env, path) {
+  const asset = await env.ASSETS.fetch(new URL(path, request.url));
+  return new Response(asset.body, { status: asset.status, headers: { 'Content-Type': 'image/png' } });
 }
 
 // Both data routes share the same three checks, in this order.

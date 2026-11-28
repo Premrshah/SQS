@@ -26,6 +26,7 @@ function makeEnv(overrides = {}) {
     '/index.html': '<h1>directory page</h1>',
     '/login.html': '<h1>sign-in page</h1>',
     '/privacy.html': '<h1>privacy page</h1>',
+    '/embed.png': 'PNG-BYTES',
     '/demo.json': '{"demo":true,"students":[]}',
   };
   return {
@@ -111,6 +112,20 @@ test('signed-out visitors only ever get the sign-in page', async () => {
     assert.equal(api.status, 401, path);
     assert.doesNotMatch(await api.text(), /Older|Newer|first|second/, path);
   }
+});
+
+test('a pasted link gets a preview card built from the sign-in page, and nothing more', async () => {
+  const assets = { '/login.html': '<meta property="og:image" content="__ORIGIN__/embed.png"><h1>sign-in page</h1>', '/embed.png': 'PNG-BYTES' };
+  const env = makeEnv({ ASSETS: { fetch: async (url) => new Response(assets[new URL(url).pathname] ?? 'missing', { status: assets[new URL(url).pathname] ? 200 : 404 }) } });
+  const asDiscord = (path) => worker.fetch(new Request(ORIGIN + path, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' } }), env);
+
+  const page = await asDiscord('/');
+  assert.match(await page.text(), /content="https:\/\/catalog\.test\/embed\.png"/);
+  const image = await asDiscord('/embed.png');
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('Content-Type'), 'image/png');
+  // The preview fetcher is treated like any signed-out visitor.
+  assert.equal((await asDiscord('/api/directory')).status, 401);
 });
 
 test('the privacy policy can be read without signing in', async () => {
@@ -382,7 +397,7 @@ test('each member has a per-minute allowance, counted separately for the list an
 test('crawlers are told to stay out', async () => {
   const response = await get(makeEnv(), '/robots.txt');
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), 'User-agent: *\nDisallow: /\n');
+  assert.match(await response.text(), /User-agent: \*\nDisallow: \/\n$/);
   assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow');
 });
 
