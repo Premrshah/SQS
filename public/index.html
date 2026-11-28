@@ -98,14 +98,8 @@
   .more { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   .links { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 14px; font-size: 15px; overflow-wrap: anywhere; }
 
-  /* Your own entry leads the register, with the people you are likely to work well with under it. */
+  /* Your own entry leads the register. */
   .you { display: inline-block; margin-bottom: 6px; padding: 1px 6px; background: var(--mark); color: var(--on-mark); font-size: 13px; font-weight: 700; }
-  .suggest { grid-column: 1 / -1; margin-top: 30px; }
-  .suggest .side { font-size: 14px; font-weight: 700; }
-  .people { display: flex; flex-direction: column; gap: 12px; max-width: 66ch; margin: 0; padding: 0; list-style: none; }
-  .person { font-size: 17px; font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  .people p { margin: 1px 0 0; font-size: 15px; line-height: 1.45; }
-  .hit { background: var(--mark); color: var(--on-mark); }
 
   #empty { margin: 0; }
   #empty button { text-decoration: underline; text-underline-offset: 3px; }
@@ -127,7 +121,6 @@
     .facts, .tags { flex-direction: row; flex-wrap: wrap; gap: 0 14px; }
     .tags { margin-top: 4px; }
     .intro { margin-top: 12px; }
-    .suggest .side { margin-bottom: 8px; }
     footer .side { margin-bottom: 8px; }
   }
 </style>
@@ -149,6 +142,7 @@
         <button type="button" id="clear" hidden>Clear</button>
       </p>
       <div class="sort" role="group" aria-label="Order">
+        <button type="button" data-sort="you" hidden>For you</button>
         <button type="button" data-sort="new">Newest</button>
         <button type="button" data-sort="az">A–Z</button>
       </div>
@@ -179,7 +173,7 @@
   var students = [];
   var isDemo = false;
   var me = null;              // the viewer's own entry, if they have one
-  var suggestions = null;     // people the viewer is likely to work well with, each with a reason
+  var defaultSort = 'new';    // becomes 'you' when the viewer has a ranking of their own
   var subjectCounts = {};
   var state = { q: '', subject: '', sort: 'new' };
   var expanded = new Set();   // intros the reader opened with "Read more"
@@ -277,55 +271,6 @@
     node.append(toggle);
   }
 
-  // Who the viewer is likely to work well with. Matches are chosen when the catalog is updated,
-  // from what each person wrote, and arrive with a reason. Until that has been done for someone,
-  // fall back to people who share their subjects.
-  function suggest(chosen) {
-    if (!me) return null;
-    var picks = (chosen || []).map(function (match) {
-      return { student: students[match.index], why: String(match.why || '') };
-    }).filter(function (match) { return match.student && match.student !== me; });
-    if (picks.length) return picks;
-
-    var mine = new Set(me.subjects);
-    students.forEach(function (s) {
-      if (s === me) return;
-      var shared = s.subjects.filter(function (subject) { return mine.has(subject); });
-      if (shared.length) picks.push({ student: s, why: 'Also into ' + shared.join(' and ') + '.', shared: shared.length });
-    });
-    picks.sort(function (x, y) { return y.shared - x.shared || x.student._key - y.student._key; });
-    return picks.length ? picks.slice(0, 4) : null;
-  }
-
-  function goTo(s) {
-    var target = document.querySelector('.entry[data-key="' + s._key + '"]');
-    if (!target) return;
-    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
-    var name = target.querySelector('h2');
-    name.tabIndex = -1;
-    name.focus({ preventScroll: true });
-    name.classList.add('hit');
-    setTimeout(function () { name.classList.remove('hit'); }, 2500);
-  }
-
-  function suggestionRow() {
-    var row = el('div', 'row suggest');
-    row.append(el('div', 'side', 'People you might work well with'));
-    var people = el('ul', 'main people');
-    suggestions.forEach(function (match) {
-      var item = el('li');
-      var person = el('button', 'person', match.student.name);
-      person.type = 'button';
-      person.addEventListener('click', function () { goTo(match.student); });
-      item.append(person);
-      if (match.why) item.append(el('p', '', match.why));
-      people.append(item);
-    });
-    row.append(people);
-    return row;
-  }
-
   // Shown first to a signed-in member who has no entry.
   function notListedRow() {
     var li = el('li', 'entry row');
@@ -421,9 +366,13 @@
       if (state.subject && s.subjects.indexOf(state.subject) === -1) return false;
       return folded.every(function (t) { return s._haystack.indexOf(t) !== -1; });
     });
+    // "For you" puts the people the viewer is most likely to mesh with first, then everyone else
+    // newest first. The server sends the list newest first, so `_key` is the "Newest" order.
     shown.sort(state.sort === 'az'
       ? function (a, b) { return String(a.name).localeCompare(String(b.name)); }
-      : function (a, b) { return a._key - b._key; });   // the server sends newest first
+      : state.sort === 'you'
+        ? function (a, b) { return a._rank - b._rank; }
+        : function (a, b) { return a._key - b._key; });
 
     // The viewer's own entry always leads, whatever the order.
     var mine = shown.indexOf(me);
@@ -433,12 +382,7 @@
     var list = $('list');
     list.textContent = '';
     if (!filtered && !me && students.length) list.append(notListedRow());
-    shown.forEach(function (s) {
-      var li = entry(s, terms);
-      // Suggestions belong to the plain, unfiltered view of the register.
-      if (s === me && !filtered && suggestions) li.append(suggestionRow());
-      list.append(li);
-    });
+    shown.forEach(function (s) { list.append(entry(s, terms)); });
     $('empty').hidden = shown.length > 0 || students.length === 0;
     $('clear').hidden = !filtered;
     $('count').textContent = (filtered
@@ -459,13 +403,14 @@
     var params = new URLSearchParams(location.hash.slice(1));
     state.q = params.get('q') || '';
     state.subject = params.get('s') || '';
-    state.sort = params.get('sort') === 'az' ? 'az' : 'new';
+    var sort = params.get('sort');
+    state.sort = sort === 'az' || sort === 'new' || (sort === 'you' && defaultSort === 'you') ? sort : defaultSort;
   }
   function writeHash() {
     var params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.subject) params.set('s', state.subject);
-    if (state.sort === 'az') params.set('sort', 'az');
+    if (state.sort !== defaultSort) params.set('sort', state.sort);
     var hash = params.toString();
     try {
       history.replaceState(null, '', hash ? '#' + hash : location.pathname + location.search);
@@ -508,7 +453,14 @@
     });
 
     me = students.filter(function (s) { return s.you; })[0] || null;
-    suggestions = suggest(data.suggested);
+
+    // The viewer's ranking arrives as positions in the list, best first.
+    var ranked = (data.suggested || []).map(function (index) { return students[index]; })
+      .filter(function (s) { return s && s !== me; });
+    students.forEach(function (s) { s._rank = ranked.length + s._key; });
+    ranked.forEach(function (s, place) { s._rank = place; });
+    defaultSort = ranked.length ? 'you' : 'new';
+    document.querySelector('[data-sort="you"]').hidden = !ranked.length;
 
     readHash();
     renderSubjects();

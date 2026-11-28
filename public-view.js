@@ -45,13 +45,14 @@ export function publicView(doc, viewer = {}) {
     };
   });
 
-  // Who the viewer is likely to work well with. These are chosen when the catalog is updated and
-  // are only ever sent to the person they are for: nobody can see who was suggested to someone else.
+  // The viewer's ranking: the people they are most likely to mesh with, best first, as positions
+  // in `students`. It is worked out when the catalog is updated (scripts/mesh.mjs) and is only ever
+  // sent to the person it belongs to: nobody can see who ranks highly for someone else.
   const position = new Map(kept.map((student, index) => [student.id, index]));
   const suggested = ((mine !== -1 && kept[mine].matches) || [])
-    .filter((match) => match && position.has(match.id) && position.get(match.id) !== mine)
-    .slice(0, 4)
-    .map((match) => ({ index: position.get(match.id), why: String(match.why || '') }));
+    .filter((id) => position.has(id) && position.get(id) !== mine)
+    .slice(0, 25)
+    .map((id) => position.get(id));
 
   return { demo: Boolean(doc.demo), students, suggested };
 }

@@ -39,18 +39,13 @@
         "300000000000000001"
       ],
       "matches": [
-        {
-          "id": "demo-11",
-          "why": "Asks whether ML models are good models of the visual cortex, which is your interpretability question from the other side. Wants paper recommendations, and you want people to read papers with."
-        },
-        {
-          "id": "demo-07",
-          "why": "Learning proof-writing while you work through linear algebra properly, and likes making maths visible in code."
-        },
-        {
-          "id": "demo-12",
-          "why": "Writes fiction about machines that almost understand people. You study what they actually learn."
-        }
+        "demo-11",
+        "demo-07",
+        "demo-09",
+        "demo-12",
+        "demo-04",
+        "demo-03",
+        "demo-08"
       ]
     },
     {
@@ -76,18 +71,7 @@
         "300000000000000002"
       ],
       "matches": [
-        {
-          "id": "demo-10",
-          "why": "Does solid-state physics in a research lab and invites questions about getting into undergraduate research."
-        },
-        {
-          "id": "demo-08",
-          "why": "Builds sensor hardware and worries about calibration, the same problem you have getting clean data through city smog."
-        },
-        {
-          "id": "demo-07",
-          "why": "Also competes, in programming rather than physics, and is working on the proof-writing olympiad maths needs."
-        }
+        "demo-10"
       ]
     },
     {
@@ -117,18 +101,10 @@
         "300000000000000003"
       ],
       "matches": [
-        {
-          "id": "demo-11",
-          "why": "Works on computational neuroscience and brain-computer interfaces. A good source of papers for your newsletter."
-        },
-        {
-          "id": "demo-12",
-          "why": "Thinks about minds and writes short fiction: the science-and-words person you said you were looking for."
-        },
-        {
-          "id": "demo-06",
-          "why": "Translates economics explainers into German the way you write neuroscience in Spanish and English."
-        }
+        "demo-12",
+        "demo-11",
+        "demo-05",
+        "demo-01"
       ]
     },
     {
@@ -164,18 +140,11 @@
         "300000000000000004"
       ],
       "matches": [
-        {
-          "id": "demo-08",
-          "why": "Runs 14 low-cost air quality sensors and is asking for calibration help. You offered help with microcontrollers."
-        },
-        {
-          "id": "demo-09",
-          "why": "Ships small, polished web tools and wants collaborators. A dashboard for your robots would suit."
-        },
-        {
-          "id": "demo-07",
-          "why": "Strong on algorithms and on visualising them, useful when the stair-climbing controller misbehaves."
-        }
+        "demo-08",
+        "demo-09",
+        "demo-07",
+        "demo-01",
+        "demo-11"
       ]
     },
     {
@@ -207,18 +176,9 @@
         "300000000000000105"
       ],
       "matches": [
-        {
-          "id": "demo-10",
-          "why": "A chemistry undergrad in a research lab who invites questions about getting into research, right as you apply."
-        },
-        {
-          "id": "demo-08",
-          "why": "Also builds low-cost instruments for a real community problem. Compare notes on making cheap hardware trustworthy."
-        },
-        {
-          "id": "demo-03",
-          "why": "Writes about science for a general audience and starts university soon. A natural partner for trading essay feedback."
-        }
+        "demo-10",
+        "demo-03",
+        "demo-08"
       ]
     },
     {
@@ -253,18 +213,7 @@
         "300000000000000006"
       ],
       "matches": [
-        {
-          "id": "demo-12",
-          "why": "Reads philosophy of mind and wants to swap drafts. A likely recruit for your reading group."
-        },
-        {
-          "id": "demo-08",
-          "why": "Collects neighbourhood air quality data for public use, close in spirit to your municipal budgets dataset."
-        },
-        {
-          "id": "demo-03",
-          "why": "Runs a bilingual newsletter explaining research, much as you translate economics explainers."
-        }
+        "demo-12"
       ]
     },
     {
@@ -290,18 +239,11 @@
         "300000000000000007"
       ],
       "matches": [
-        {
-          "id": "demo-01",
-          "why": "Working through linear algebra properly while you learn proof-writing, and runs a coding club."
-        },
-        {
-          "id": "demo-09",
-          "why": "Cares about calm, polished interfaces. Your sorting visualisations could use that eye."
-        },
-        {
-          "id": "demo-04",
-          "why": "Writes embedded Rust and trains controllers in simulation: algorithm problems with a robot attached."
-        }
+        "demo-09",
+        "demo-01",
+        "demo-04",
+        "demo-11",
+        "demo-08"
       ]
     },
     {
@@ -336,18 +278,11 @@
         "300000000000000008"
       ],
       "matches": [
-        {
-          "id": "demo-04",
-          "why": "Offers help with microcontrollers and builds hardware that has to survive the real world."
-        },
-        {
-          "id": "demo-09",
-          "why": "Designs and codes small web tools. The data viz feedback you asked for."
-        },
-        {
-          "id": "demo-10",
-          "why": "Works on electrochemistry in a lab. Many low-cost gas sensors are electrochemical cells, so calibration is home ground."
-        }
+        "demo-04",
+        "demo-07",
+        "demo-09",
+        "demo-01",
+        "demo-05"
       ]
     },
     {
@@ -382,18 +317,10 @@
         "300000000000000009"
       ],
       "matches": [
-        {
-          "id": "demo-07",
-          "why": "Makes algorithm visualisations for fun and writes fast code. A small, polished tool would be a good joint project."
-        },
-        {
-          "id": "demo-08",
-          "why": "Has live sensor data and wants help presenting it."
-        },
-        {
-          "id": "demo-03",
-          "why": "Runs a newsletter and cares about clear words, a real reader-facing project for your typography."
-        }
+        "demo-07",
+        "demo-01",
+        "demo-04",
+        "demo-08"
       ]
     },
     {
@@ -419,18 +346,8 @@
         "300000000000000010"
       ],
       "matches": [
-        {
-          "id": "demo-05",
-          "why": "Loves organic chemistry, has already run a lab project, and is applying to universities. Expect research questions."
-        },
-        {
-          "id": "demo-02",
-          "why": "Prepping for the physics olympiad and likes talking fundamentals. Solid-state questions welcome."
-        },
-        {
-          "id": "demo-08",
-          "why": "Needs calibration advice for low-cost air quality sensors, which is electrochemistry in the field."
-        }
+        "demo-05",
+        "demo-02"
       ]
     },
     {
@@ -460,18 +377,11 @@
         "300000000000000011"
       ],
       "matches": [
-        {
-          "id": "demo-01",
-          "why": "Reproduces interpretability papers and wants people to read papers with. You asked for paper recommendations."
-        },
-        {
-          "id": "demo-03",
-          "why": "Fascinated by memory and writes up neuroscience papers in plain language."
-        },
-        {
-          "id": "demo-04",
-          "why": "Builds hardware and writes embedded code, useful if the EEG project grows into a brain-computer interface."
-        }
+        "demo-01",
+        "demo-03",
+        "demo-12",
+        "demo-07",
+        "demo-04"
       ]
     },
     {
@@ -492,18 +402,10 @@
         "300000000000000012"
       ],
       "matches": [
-        {
-          "id": "demo-03",
-          "why": "Wants people who like both science and words, and writes regularly."
-        },
-        {
-          "id": "demo-06",
-          "why": "Runs a philosophy reading group and is glad to argue."
-        },
-        {
-          "id": "demo-11",
-          "why": "Asks whether models are good models of the brain. Real material for stories about machines that almost understand people."
-        }
+        "demo-03",
+        "demo-11",
+        "demo-06",
+        "demo-01"
       ]
     }
   ]

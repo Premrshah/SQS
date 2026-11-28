@@ -14,7 +14,7 @@ const REAL_DIRECTORY = JSON.stringify({
     { id: '1', name: 'Older', discord: 'older', age: 17, intro: 'first', subjects: ['Physics'], posted: '2026-09-01', messageIds: ['501', '502'],
       links: [{ label: 'GitHub', url: 'https://example.com/a' }, { label: 'Bad', url: 'javascript:alert(1)' }],
       contact: [{ label: 'Email', value: 'older@example.com' }],
-      matches: [{ id: '2', why: 'a reason meant only for Older' }] },
+      matches: ['2'] },
     { id: '2', name: 'Newer', discord: 'newer', intro: 'second', subjects: [], posted: '2026-11-01', messageIds: [] },
     { id: '3', name: 'Opted Out', discord: 'gone', intro: 'should never leave the server', posted: '2026-10-01' },
     { id: '4', name: 'Also Out', discord: 'left_by_handle', intro: 'should never leave the server', posted: '2026-10-02' },
@@ -168,9 +168,8 @@ test('the directory goes out trimmed to what the page shows', async (t) => {
   // No sync bookkeeping, opt-out list, internal ids or dates.
   assert.deepEqual(Object.keys(data).sort(), ['demo', 'students', 'suggested']);
   assert.doesNotMatch(text, /optOut|lastMessageId|posted|2026-|"id"|messageIds|matches/);
-  // Suggestions made to someone else are never sent to this viewer.
+  // A ranking worked out for someone else is never sent to this viewer.
   assert.deepEqual(data.suggested, []);
-  assert.doesNotMatch(text, /meant only for Older/);
 
   assert.deepEqual(data.students[1], {
     name: 'Older',
@@ -311,29 +310,24 @@ test('the viewer is told which entry is theirs, and nothing else about who is wh
   assert.deepEqual(demo.map((student) => Boolean(student.you)), [true, false]);
 });
 
-test('the viewer gets their own suggested people, with reasons, and only theirs', async (t) => {
+test('the viewer gets their own ranking of people, and only theirs', async (t) => {
   fakeDiscord(t);
   const doc = {
     optOut: ['9'],
     students: [
-      { id: '7', name: 'Good Match', intro: 'x', posted: '2026-01-03', matches: [{ id: '42', why: 'shown only to Good Match' }] },
+      { id: '7', name: 'Second Best', intro: 'x', posted: '2026-01-04', matches: ['42', '8'] },
+      { id: '8', name: 'Best', intro: 'x', posted: '2026-01-03', matches: ['7'] },
       { id: '9', name: 'Opted Out', intro: 'x', posted: '2026-01-02' },
-      { id: '42', name: 'Maya', intro: 'x', posted: '2026-01-01', matches: [
-        { id: '9', why: 'points at someone who opted out' },
-        { id: '42', why: 'points at themselves' },
-        { id: 'nobody', why: 'points at nobody' },
-        { id: '7', why: 'You both build small robots.' },
-      ] },
+      // Ranked best first. Entries that point at an opted-out person, at themselves or at nobody are dropped.
+      { id: '42', name: 'Maya', intro: 'x', posted: '2026-01-01', matches: ['9', '8', '42', 'nobody', '7'] },
     ],
   };
   const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify(doc) } });
   const { cookies } = await signIn(env, 'member'); // Discord id 42
-  const text = await (await get(env, '/api/directory', cookies)).text();
-  const data = JSON.parse(text);
+  const data = await (await get(env, '/api/directory', cookies)).json();
 
-  assert.deepEqual(data.suggested, [{ index: 0, why: 'You both build small robots.' }]);
-  assert.equal(data.students[data.suggested[0].index].name, 'Good Match');
-  assert.doesNotMatch(text, /shown only to Good Match|opted out|themselves|nobody/);
+  assert.deepEqual(data.suggested.map((index) => data.students[index].name), ['Best', 'Second Best']);
+  assert.ok(data.students.every((student) => !('matches' in student)));
 });
 
 test('Discord errors never let anyone in', async (t) => {

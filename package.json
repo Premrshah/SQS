@@ -7,7 +7,8 @@
     "deploy": "wrangler deploy",
     "test": "node --test",
     "data:pull": "node scripts/data.mjs pull",
-    "data:push": "node scripts/data.mjs push"
+    "data:push": "node scripts/data.mjs push",
+    "data:mesh": "node scripts/mesh.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.169.0"

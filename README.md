@@ -7,9 +7,9 @@ intro in full, searchable by subject, with their links and any contact details t
 
 - **Members only.** Visitors sign in with Discord, and the site asks Discord whether they have joined the
   server and, if you set one, whether they hold a particular role. Nothing is served until that passes.
-- **Starts with you.** A signed-in member sees their own entry first, followed by the people they are
-  most likely to work well with and why. Those matches are chosen when the directory is updated, from
-  what each person wrote, and each person only ever sees their own.
+- **Starts with you.** A signed-in member sees their own entry first, then the people they are most
+  likely to mesh with, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
+  is worked out when the directory is updated, and each person only ever gets their own.
 - **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV.
   This repo holds only the code and a set of fictional demo entries.
 - **Small.** One Worker (`worker.js`), two HTML pages, no framework and no build step. Runs on
@@ -25,6 +25,7 @@ intro in full, searchable by subject, with their links and any contact details t
 | `public/login.html` | The sign-in page. |
 | `public/demo.json` | Fictional entries, shown until real data is synced. Also documents the data shape. |
 | `scripts/data.mjs` | Pulls the directory out of KV and pushes it back (with checks and a backup). |
+| `scripts/mesh.mjs` | Scores every pair of people with the Jev API and writes each person's ranking. |
 | `test/worker.test.mjs` | Tests for the gate. |
 
 Sign-in asks Discord for a single permission (`guilds.members.read`), uses it once to check membership of
@@ -90,8 +91,15 @@ To run it locally, copy `.dev.vars.example` to `.dev.vars`, fill it in, and run 
 ```sh
 npm run data:pull     # KV -> private/directory.json
 # edit private/directory.json
+npm run data:mesh     # optional: rank who meshes with whom (needs TYPESAFE_API_KEY in .env)
 npm run data:push     # checks the file, backs up the previous version in KV, uploads
 ```
+
+`data:mesh` asks Jev two things about each pair of people (how close their interests are, and whether
+one is looking for something the other offers) and keeps each person's best matches, in order. It
+sends the pair's subject tags and intro text to TypeSafe AI and nothing else. Each pair is scored
+once, so a first run on N people makes N×(N−1)/2 requests and later runs only cover new or edited
+entries. Without it the site works the same, just without the "For you" order.
 
 `private/` is git-ignored. The live site picks up a push on the next page load. Add `-- --local` to either
 command to work against the local store that `npm run dev` reads.

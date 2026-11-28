@@ -67,10 +67,9 @@ function problemsIn(directory) {
       if (!item || typeof item.value !== 'string' || !item.value) problems.push(`${who}: every contact needs a "value"`);
     }
     for (const match of student.matches || []) {
-      if (!match || !everyId.has(match.id) || match.id === student.id) {
-        problems.push(`${who}: every match needs the "id" of another person in the list`);
-      } else if (typeof match.why !== 'string' || !match.why.trim() || match.why.length > 220) {
-        problems.push(`${who}: the match with ${match.id} needs a "why" of at most 220 characters`);
+      if (typeof match !== 'string' || !everyId.has(match) || match === student.id) {
+        problems.push(`${who}: "matches" must list the ids of other people in the file`);
+        break;
       }
     }
     const ids = student.messageIds;
