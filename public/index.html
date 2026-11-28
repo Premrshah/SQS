@@ -88,7 +88,7 @@
 
   /* ---------- the register ---------- */
   #list { margin: 0; padding: 0; list-style: none; }
-  .entry, #empty, #pager { border-top: 2px solid var(--ink); padding: 16px 0 44px; }
+  .entry, #empty { border-top: 2px solid var(--ink); padding: 16px 0 44px; }
   .entry:first-child, #list:empty + #empty { border-top-width: 5px; }
   .entry h2 { margin: 0; font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.025em; overflow-wrap: anywhere; }
   .facts { display: flex; flex-direction: column; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--quiet); overflow-wrap: anywhere; }
@@ -104,9 +104,33 @@
   .you { background: var(--mark); color: var(--on-mark); }
   .badge { background: var(--ink); color: var(--paper); }
 
-  #empty, #pager { margin: 0; }
+  #empty { margin: 0; }
+  /* More of the list loads by itself near the end; this line only says so while it happens. */
+  #pager { margin: 0; padding: 0 0 40px; font-size: 14px; color: var(--quiet); }
   #empty button, .links button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  #next { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+
+  /* Adding links and contact details to your own entry. */
+  .mine { max-width: 66ch; margin-top: 16px; font-size: 15px; }
+  .mine button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .mine-note { margin: 10px 0 8px; font-size: 14px; color: var(--quiet); }
+  .mine ul { margin: 0 0 6px; padding: 0; list-style: none; }
+  .mine li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; padding: 3px 0; overflow-wrap: anywhere; }
+  .mine li span { color: var(--quiet); }
+  .mine form { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; margin-top: 6px; }
+  .mine select, .mine input {
+    padding: 4px 0;
+    border: 0;
+    border-bottom: 2px solid var(--ink);
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    outline: none;
+  }
+  .mine input { flex: 1 1 220px; min-width: 0; }
+  .mine select:focus, .mine input:focus { box-shadow: 0 2px 0 var(--ink); }
+  .mine form button { font-weight: 700; }
+  .mine-error { display: inline-block; margin: 10px 0 0; padding: 2px 6px; background: var(--mark); color: var(--on-mark); }
 
   footer { border-top: 2px solid var(--ink); padding-top: 14px; font-size: 14px; color: var(--quiet); }
   footer p { max-width: 66ch; margin: 0; }
@@ -122,7 +146,7 @@
     .status { margin-top: 12px; }
     .sort { margin: 12px 0 0 auto; }
     .theme { margin-top: 12px; }
-    .entry, #empty, #pager { padding-bottom: 32px; }
+    .entry, #empty { padding-bottom: 32px; }
     .facts, .tags { flex-direction: row; flex-wrap: wrap; gap: 0 14px; }
     .tags { margin-top: 4px; }
     .intro { margin-top: 12px; }
@@ -166,9 +190,9 @@
     <span class="main">Nobody matches that. <button type="button" id="clear-empty">Clear the search</button></span>
   </p>
 
-  <p id="pager" class="row" hidden>
+  <p id="pager" class="row" hidden aria-live="polite">
     <span class="side"></span>
-    <span class="main"><button type="button" id="next">Show more</button></span>
+    <span class="main" id="pager-text">Loading more</span>
   </p>
 
   <footer class="row">
@@ -190,6 +214,9 @@
   var details = new Map();   // full intro and contact details, fetched one person at a time
   var open = new Set();      // intros currently shown in full
   var latest = 0;            // only the newest request is allowed to draw
+  var editing = false;       // whether the form for adding to your own entry is open
+  var loadingMore = false;   // a further page of the list is on its way
+  var CONTACT_KINDS = ['Email', 'Instagram', 'X', 'Telegram', 'Phone', 'Other'];
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -242,16 +269,46 @@
     if (state.sort) params.set('sort', state.sort);
     if (!fromTheTop) params.set('page', view.page + 1);
     return ask('/api/directory', params).then(function (data) {
-      if (mine !== latest) return;
+      if (mine !== latest) return false;
       if (data.version !== view.version) { details.clear(); open.clear(); }
       data.entries = fromTheTop ? data.entries : view.entries.concat(data.entries);
       view = data;
       render();
+      return true;
     }).catch(function (error) {
-      if (mine !== latest) return;
-      $('count').textContent = error.message === 'slow down'
-        ? 'Too many requests in a short time. Wait a minute, then try again.'
-        : 'Couldn’t load the catalog. Refresh to try again.';
+      if (mine !== latest) return false;
+      var slow = error.message === 'slow down';
+      if (fromTheTop) {
+        $('count').textContent = slow ? 'Too many requests in a short time. Wait a minute, then try again.'
+          : 'Couldn’t load the catalog. Refresh to try again.';
+      } else {
+        $('pager-text').textContent = slow ? 'Too many requests in a short time. Scroll again in a minute for more.'
+          : 'Couldn’t load more. Scroll to try again.';
+      }
+      return false;
+    });
+  }
+
+  // More of the list arrives by itself as the reader nears the end of what is loaded.
+  function loadMoreIfNear() {
+    if (loadingMore || !view.more || $('pager').hidden) return;
+    if ($('pager').getBoundingClientRect().top > window.innerHeight + 800) return;
+    loadingMore = true;
+    $('pager-text').textContent = 'Loading more';
+    load(false).then(function (drew) {
+      loadingMore = false;
+      // After a failure, wait for the reader to scroll again instead of retrying in a loop.
+      if (drew) loadMoreIfNear();
+    });
+  }
+
+  // Saves the reader's own additions. The server decides whose entry that is from the sign-in.
+  function send(path, body) {
+    return fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Catalog-Page': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     });
   }
 
@@ -330,8 +387,118 @@
     var main = el('div', 'main');
     var intro = el('p', 'intro');
     var links = el('div', 'links');
-    main.append(intro, links);
+    var mine = el('div', 'mine');
+    main.append(intro, links, mine);
     li.append(side, main);
+
+    // On your own entry only: add or remove links and contact details beyond what your intro had.
+    function paintMine(message) {
+      mine.textContent = '';
+      mine.hidden = !(person.you && view.canEdit);
+      if (mine.hidden) return;
+      var added = person.added || { links: [], contact: [] };
+
+      var toggle = el('button', 'mine-toggle', editing ? 'Done' : 'Add links or contact details');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', String(editing));
+      toggle.addEventListener('click', function () {
+        editing = !editing;
+        paintMine();
+        mine.querySelector('.mine-toggle').focus({ preventScroll: true });
+      });
+      mine.append(toggle);
+      if (!editing) return;
+
+      mine.append(el('p', 'mine-note', 'What you add here is shown to other members with your entry. You can remove it at any time.'));
+
+      function save(next) {
+        mine.querySelectorAll('button, input, select').forEach(function (control) { control.disabled = true; });
+        send('/api/me', next).then(function (response) {
+          if (response.status === 401) { location.reload(); return null; }
+          return response.json().catch(function () { return {}; }).then(function (reply) {
+            if (!response.ok) {
+              paintMine(response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
+                : reply.message || 'That could not be saved. Try again.');
+              return;
+            }
+            person.added = reply.added;
+            person.links = reply.links;
+            person.hasContact = reply.hasContact;
+            // Contact details shown for this entry may be out of date now; fetch them again if they were showing.
+            var wasShowing = details.has(person.key);
+            details.delete(person.key);
+            if (wasShowing) need(person, el('button'), function () { paint(); });
+            else paint();
+            var field = mine.querySelector('input');
+            if (field) field.focus({ preventScroll: true });
+          });
+        }).catch(function () { paintMine('That could not be saved. Check your connection and try again.'); });
+      }
+
+      var list = el('ul');
+      added.links.forEach(function (link, at) {
+        var item = el('li');
+        var remove = el('button', '', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Remove ' + link.url);
+        remove.addEventListener('click', function () {
+          save({ links: added.links.filter(function (_, i) { return i !== at; }).map(function (l) { return l.url; }), contact: added.contact });
+        });
+        item.append(el('span', '', link.label), document.createTextNode(link.url), remove);
+        list.append(item);
+      });
+      added.contact.forEach(function (detail, at) {
+        var item = el('li');
+        var remove = el('button', '', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Remove ' + detail.value);
+        remove.addEventListener('click', function () {
+          save({ links: added.links.map(function (l) { return l.url; }), contact: added.contact.filter(function (_, i) { return i !== at; }) });
+        });
+        item.append(el('span', '', detail.label), document.createTextNode(detail.value), remove);
+        list.append(item);
+      });
+      if (list.childNodes.length) mine.append(list);
+
+      var form = el('form');
+      var kind = el('select');
+      kind.setAttribute('aria-label', 'What to add');
+      ['Link'].concat(CONTACT_KINDS).forEach(function (name) {
+        var option = el('option', '', name);
+        option.value = name;
+        kind.append(option);
+      });
+      var value = el('input');
+      value.type = 'text';
+      value.autocomplete = 'off';
+      value.spellcheck = false;
+      value.maxLength = 300;
+      value.setAttribute('aria-label', 'Address or contact detail');
+      function hint() {
+        value.placeholder = kind.value === 'Link' ? 'https://…' : kind.value === 'Email' ? 'you@example.com' : kind.value === 'Phone' ? 'Number' : '@handle';
+      }
+      kind.addEventListener('change', hint);
+      hint();
+      var add = el('button', '', 'Add');
+      add.type = 'submit';
+      form.append(kind, value, add);
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var text = value.value.trim();
+        if (!text) return;
+        var nextLinks = added.links.map(function (l) { return l.url; });
+        var nextContact = added.contact.slice();
+        if (kind.value === 'Link') nextLinks.push(text); else nextContact.push({ label: kind.value, value: text });
+        save({ links: nextLinks, contact: nextContact });
+      });
+      mine.append(form);
+
+      if (message) {
+        var problem = el('p', 'mine-error', message);
+        problem.setAttribute('role', 'alert');
+        mine.append(problem);
+      }
+    }
 
     function paint(focus) {
       var detail = details.get(person.key);
@@ -388,6 +555,7 @@
       // after "Read more" that control sits at the end of the text, and the reader is at the start.
       var next = focus === 'more' ? intro.querySelector('.more') : focus === 'links' ? links.querySelector('a[href^="mailto:"]') : null;
       if (next) next.focus({ preventScroll: true });
+      paintMine();
     }
     paint();
     return li;
@@ -419,8 +587,7 @@
     view.entries.forEach(function (person) { list.append(entry(person, terms)); });
 
     $('pager').hidden = !view.more;
-    $('next').disabled = false;
-    $('next').textContent = 'Show more';
+    $('pager-text').textContent = 'Loading more';
     $('empty').hidden = view.matched > 0 || view.total === 0;
     $('clear').hidden = !filtered;
     $('count').textContent = (filtered
@@ -432,6 +599,8 @@
       button.setAttribute('aria-pressed', String(button.dataset.sort === view.sort));
     });
     if ($('q').value !== state.q) $('q').value = state.q;
+    // A short list, or a tall screen, may already show the end of what is loaded.
+    setTimeout(loadMoreIfNear, 0);
   }
 
   // ---------- what the reader does ----------
@@ -466,11 +635,8 @@
   });
   $('clear').addEventListener('click', clearFilters);
   $('clear-empty').addEventListener('click', clearFilters);
-  $('next').addEventListener('click', function () {
-    $('next').disabled = true;
-    $('next').textContent = 'Loading';
-    load(false);
-  });
+  window.addEventListener('scroll', loadMoreIfNear, { passive: true });
+  window.addEventListener('resize', loadMoreIfNear);
   document.querySelectorAll('.sort button').forEach(function (button) {
     button.addEventListener('click', function () {
       // Choosing the order the server would pick anyway keeps the address clean.

@@ -95,12 +95,13 @@
   <section class="row">
     <div class="side"><h2>What your entry holds</h2></div>
     <div class="main">
-      <p>Everything in your entry comes from your introduction in the Discord channel:</p>
+      <p>Your entry is built from your introduction in the Discord channel:</p>
       <ul>
         <li>your Discord user ID and the username you had when the entry was made. The ID is how the site knows an entry is yours, and it stays the same if you change your username. It is never shown to other members;</li>
         <li>the name you gave, and your age and location if you stated them;</li>
         <li>the full text of your introduction;</li>
         <li>any links and contact details you wrote in it;</li>
+        <li>any links and contact details you add yourself on this site after signing in;</li>
         <li>the date of the introduction and the ID of the Discord message, which is what the “Introduction” link points to;</li>
         <li>subject tags, chosen from what you wrote;</li>
         <li>for the people who run The Academy, a label saying they are Academy Staff;</li>
@@ -141,8 +142,8 @@
     <div class="side"><h2>Matching</h2></div>
     <div class="main">
       <p>Every listed member takes part. There is no separate opt-out: the way out is to have your entry removed.</p>
-      <p>When I update the catalog, each pair of members is sent to Jev, a scoring service from TypeSafe AI. What is sent is the two people’s subject tags and the full text of their introductions, labelled only “first” and “second”. Names, usernames, IDs, ages, locations and contact details are not sent as separate fields, but anything you wrote in your introduction goes with it.</p>
-      <p>Jev answers two questions about the pair: how close your interests are, and whether one of you is looking for something the other offers. I keep one number per pair on my computer. From those numbers each member gets a list of their likeliest matches, which is stored with the catalog. A pair is sent again only when one of the two entries changes, or when I change the questions Jev is asked.</p>
+      <p>When I update the catalog, each pair of members is sent to Jev, a scoring service from TypeSafe AI. What is sent is the two people’s subject tags and the full text of their introductions, labelled only “first” and “second”. Names, usernames, IDs, ages, locations and contact details are not sent as separate fields, but anything you wrote in your introduction goes with it. Links and contact details you add yourself on this site are not sent.</p>
+      <p>Jev answers six questions about the pair: how specific the overlap in your interests is, whether each of you is someone the other says they want to meet, whether each of you could help with what the other is doing, and whether you share a pastime. I keep those six numbers per pair on my computer. From them each member gets a list of their likeliest matches, which is stored with the catalog. A pair is sent again only when one of the two entries changes, or when I change the questions Jev is asked.</p>
       <p>This changes one thing: when you sign in, the people ranked highest for you are listed first. Nobody else can see your ranking, and no score or reason is shown to anyone.</p>
       <p>TypeSafe AI processes that text in the United States under its own terms. It says it does not train its models on it. It does not publish a fixed period for how long it keeps the content of requests; it says it keeps it only as long as needed and deletes it on request. <a href="https://help.typesafe.ai/articles/5974925716" target="_blank" rel="noopener noreferrer">TypeSafe’s explanation</a>.</p>
     </div>
@@ -153,6 +154,7 @@
     <div class="main">
       <ul>
         <li><strong>Cloudflare</strong> holds the live catalog. Each time the catalog changes, the previous version is kept there as a backup. Backups do not expire.</li>
+        <li><strong>Cloudflare</strong> also holds the links and contact details members add themselves, in a separate database. That database is not part of the backups above, but Cloudflare keeps its own recoverable history of it for up to 30 days.</li>
         <li><strong>My computer</strong> holds a working copy while I update the catalog, the per-pair numbers from Jev, and the assistant’s own record of the work it did, which includes the introductions it read.</li>
       </ul>
       <p>Four other companies handle some of this, each under its own terms: <a href="https://discord.com/privacy" target="_blank" rel="noopener noreferrer">Discord</a> (sign-in, and your original messages), <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare</a> (hosting and storage), <a href="https://typesafe.ai/legal/privacy-policy" target="_blank" rel="noopener noreferrer">TypeSafe AI</a> (matching) and <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic</a> (the assistant that files introductions).</p>
@@ -167,20 +169,22 @@
       <ul>
         <li>your entry in the live catalog, and your place in every other member’s list of matches;</li>
         <li>the same, from every backup;</li>
+        <li>the links and contact details you added yourself;</li>
         <li>the working copy on my computer, and the Jev numbers for every pair you were part of.</li>
       </ul>
       <p>One thing is kept: your Discord ID, on a do-not-list list stored with the catalog and its backups, so that the next update does not add you back.</p>
       <h3>How long it takes</h3>
-      <p>I do this by hand, so it happens when I read your email, not automatically. Once I run it, all three removals above happen in one step. The site stops showing you within about a minute, which is how long Cloudflare’s copies take to refresh. A member who already has the page open keeps what is on their screen until they reload.</p>
+      <p>I do this by hand, so it happens when I read your email, not automatically. Once I run it, all the removals above happen in one step. The site stops showing you within about a minute, which is how long Cloudflare’s copies take to refresh. A member who already has the page open keeps what is on their screen until they reload.</p>
       <h3>What deletion does not reach</h3>
       <ul>
         <li>your own messages in Discord. Delete those there if you want them gone;</li>
         <li>whatever TypeSafe AI kept from past scoring requests, and whatever Anthropic kept from the assistant’s work;</li>
         <li>the assistant’s record of its own work on my computer;</li>
+        <li>Cloudflare’s recoverable history of the database of members’ additions, which runs out by itself after at most 30 days;</li>
         <li>anything another member already copied or saved.</li>
       </ul>
       <h3>Smaller changes</h3>
-      <p>If you only want something corrected or taken out, tell me by email or on Discord and I will change your entry. Earlier versions of it stay in the backups; ask for deletion if you want those gone as well.</p>
+      <p>Links and contact details you added yourself can be removed by you on this site at any time. If you only want something else corrected or taken out, tell me by email or on Discord and I will change your entry. Earlier versions of it stay in the backups; ask for deletion if you want those gone as well.</p>
       <p>Editing or deleting your introduction in Discord does not change the catalog by itself. Neither does leaving the server or losing the role: that ends your access, but your entry stays until you ask for it to be removed.</p>
     </div>
   </section>

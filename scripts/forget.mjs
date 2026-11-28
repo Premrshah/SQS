@@ -8,7 +8,8 @@
 //   1. the live directory in KV: their entry and their place in everyone else's ranking. Their id
 //      goes on the do-not-list list, so a later update cannot add them back.
 //   2. every backup of the directory kept in KV.
-//   3. this computer: the working copy in private/ and the saved Jev scores for pairs they were in.
+//   3. the database of members' own additions: the links and contact details they added themselves.
+//   4. this computer: the working copy in private/ and the saved Jev scores for pairs they were in.
 //
 // It cannot reach their own messages on Discord, or anything another company (TypeSafe AI,
 // Anthropic) kept while it was processing their intro. It says so when it finishes.
@@ -125,6 +126,24 @@ for (const backup of backups) {
 }
 report.push(`Backups in KV: ${backups.length} checked, ${cleaned} rewritten without them.`);
 
+// What they added themselves lives in D1, one row per member.
+let additions = 'nothing there';
+for (const id of ids) {
+  // The id goes into a command, so only the shapes an id can have are let through.
+  if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+  try {
+    execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--command', `DELETE FROM additions WHERE member_id = '${id}'`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    });
+    additions = 'removed';
+  } catch (error) {
+    const text = String(error.stderr) + String(error.stdout);
+    if (/no such table/i.test(text)) additions = 'nobody has added anything yet';
+    else additions = 'COULD NOT BE CHECKED: ' + (text.split('\n').find((line) => /error/i.test(line)) || error.message).trim().slice(0, 160);
+  }
+}
+report.push(`Their own added links and contact details (D1): ${additions}.`);
+
 if (local && scrub(local)) {
   writeFileSync(localFile, JSON.stringify(local, null, 2) + '\n');
   report.push(`${localFile}: removed.`);
@@ -153,4 +172,5 @@ The site stops showing them within about a minute, as Cloudflare's copies refres
 Not covered, because this project does not hold it:
 - their own messages in Discord
 - whatever TypeSafe AI kept from scoring requests (ask TypeSafe to delete it, or turn on zero data retention)
-- whatever the assistant that files intros kept in its own records of that work`);
+- whatever the assistant that files intros kept in its own records of that work
+- Cloudflare's own recoverable history of the additions database, which runs out by itself (7 days on the free plan, 30 on paid)`);

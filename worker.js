@@ -4,7 +4,7 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { detailView, listView, versionOf } from './public-view.js';
+import { cleanAdditions, detailView, listView, ownEntryId, ownSummary, versionOf } from './public-view.js';
 
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
@@ -31,9 +31,11 @@ async function route(request, env) {
     const problem = missing.length ? `missing ${missing.join(', ')}` : 'SESSION_SECRET is shorter than 32 characters';
     return new Response(`Not configured: ${problem}.`, { status: 500 });
   }
-  if (request.method !== 'GET') return new Response('Method not allowed.', { status: 405 });
-
   const url = new URL(request.url);
+  // Everything is read-only except one thing: a member saving additions to their own entry.
+  const saving = request.method === 'POST' && url.pathname === '/api/me';
+  if (request.method !== 'GET' && !saving) return new Response('Method not allowed.', { status: 405 });
+
   // Discord accepts only the exact redirect address registered for the app, so every local
   // alias is sent to the one name that gets registered: localhost.
   if (['127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)) {
@@ -55,6 +57,8 @@ async function route(request, env) {
       return directory(request, env);
     case '/api/entry':
       return entry(request, env);
+    case '/api/me':
+      return saving ? saveMine(request, env) : new Response('Method not allowed.', { status: 405 });
     case '/privacy':
       // Readable without signing in, so people can see it before they do.
       return page(request, env, '/privacy.html');
@@ -134,19 +138,59 @@ async function storedDirectory(request, env) {
   return parsed;
 }
 
+// ---------- what members add to their own entries ----------
+//
+// Links and contact details a member adds themselves live in a small D1 table, one row per member,
+// apart from the directory. A sync of the directory never touches them, and two members saving at
+// the same moment cannot overwrite each other. Nothing about when or how often someone edits is kept.
+
+let tableReady = false;
+async function additionsTable(env) {
+  if (!tableReady) {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS additions (member_id TEXT PRIMARY KEY, links TEXT NOT NULL, contact TEXT NOT NULL)').run();
+    tableReady = true;
+  }
+  return env.DB;
+}
+
+// What the given members added, as a Map of Discord id -> { links, contact }. If the store cannot
+// be read, entries are shown without additions rather than not at all.
+async function additionsFor(env, memberIds) {
+  const found = new Map();
+  if (!env.DB || !memberIds.length) return found;
+  try {
+    const db = await additionsTable(env);
+    const marks = memberIds.map(() => '?').join(', ');
+    const { results } = await db.prepare(`SELECT member_id, links, contact FROM additions WHERE member_id IN (${marks})`).bind(...memberIds).all();
+    for (const row of results || []) {
+      try {
+        found.set(row.member_id, { links: JSON.parse(row.links), contact: JSON.parse(row.contact) });
+      } catch {
+        // An unreadable row is treated as nothing added.
+      }
+    }
+  } catch (error) {
+    console.error('Could not read members\' additions:', error);
+  }
+  return found;
+}
+
 // One page of summaries: who matches the search, in the order asked for.
 async function directory(request, env) {
   const { refusal, viewer, asked } = await allow(request, env, env.RATE_LIMITER, 'list');
   if (refusal) return refusal;
 
   const { version, doc } = await storedDirectory(request, env);
-  const view = listView(doc, viewer, {
+  const list = listView(doc, viewer, {
     q: asked.get('q'),
     subject: asked.get('s'),
     sort: asked.get('sort'),
     page: asked.get('page'),
   });
-  return json({ version, ...view });
+  const additions = await additionsFor(env, list.memberIds);
+  // A member can add to their entry only if they have one of their own and there is somewhere to keep it.
+  const canEdit = Boolean(env.DB && ownEntryId(doc, viewer));
+  return json({ version, canEdit, ...list.build(additions) });
 }
 
 // One person's full intro and contact details, on request and counted separately.
@@ -160,7 +204,44 @@ async function entry(request, env) {
   // The page's list is out of date: it has to reload before a position means anything.
   if (asked.get('v') !== version) return json({ error: 'stale' }, 409);
   const detail = detailView(doc, viewer, Number(key));
-  return detail ? json(detail) : json({ error: 'not_found' }, 404);
+  if (!detail) return json({ error: 'not_found' }, 404);
+  const additions = await additionsFor(env, [detail.memberId]);
+  return json(detail.build(additions.get(detail.memberId)));
+}
+
+// A member replaces the links and contact details they added to their own entry. The body is the
+// complete new set: { links: [address, ...], contact: [{ label, value }, ...] }. Only the signed-in
+// member's own entry can be changed; whose entry that is comes from their session, never the body.
+async function saveMine(request, env) {
+  const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
+  if (refusal) return refusal;
+  if (!env.DB) return json({ error: 'not_available' }, 501);
+
+  const { doc } = await storedDirectory(request, env);
+  const memberId = ownEntryId(doc, viewer);
+  if (!memberId) return json({ error: 'no_entry', message: 'You need an entry of your own before you can add to it.' }, 403);
+
+  const text = await request.text();
+  if (text.length > 8000) return json({ error: 'too_long', message: 'That is too much to save.' }, 413);
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return json({ error: 'unreadable', message: 'That could not be read.' }, 400);
+  }
+  const checked = cleanAdditions(body);
+  if (checked.error) return json({ error: 'not_accepted', message: checked.error }, 400);
+
+  const db = await additionsTable(env);
+  const { links, contact } = checked.value;
+  if (links.length || contact.length) {
+    await db.prepare('INSERT INTO additions (member_id, links, contact) VALUES (?, ?, ?) ON CONFLICT(member_id) DO UPDATE SET links = excluded.links, contact = excluded.contact')
+      .bind(memberId, JSON.stringify(links), JSON.stringify(contact)).run();
+  } else {
+    // Removing everything removes the row, so nothing is kept about someone who added nothing.
+    await db.prepare('DELETE FROM additions WHERE member_id = ?').bind(memberId).run();
+  }
+  return json(ownSummary(doc, viewer, checked.value));
 }
 
 function json(data, status = 200, headers = {}) {

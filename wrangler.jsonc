@@ -27,6 +27,12 @@
     { "binding": "DIRECTORY", "id": "930dd020ec9944558a5fc4ca797848fc" }
   ],
 
+  // What members add to their own entries (links, contact details). Create it once with:
+  // npx wrangler d1 create sqs-catalog   The table inside is made automatically on first use.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "sqs-catalog", "database_id": "3a99b1ad-7217-4707-a100-077697ddfd41" }
+  ],
+
   // Anti-scraping. The list comes a page at a time (searching fetches pages as you type, hence the
   // larger allowance); full intros and contact details are fetched one person at a time.
   "ratelimits": [

@@ -7,10 +7,11 @@ intro in full, searchable by subject, with their links and any contact details t
 
 - **Members only.** Visitors sign in with Discord, and the site asks Discord whether they have joined the
   server and, if you set one, whether they hold a particular role. Nothing is served until that passes.
-- **Starts with you.** A signed-in member sees their own entry first, then the people they are most
-  likely to mesh with, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
+- **Starts with you.** A signed-in member sees their own entry first, can add links and contact
+  details to it, and then sees the people they are most likely to want to meet, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
   is worked out when the directory is updated, and each person only ever gets their own.
-- **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV.
+- **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV,
+  and the links and contact details members add to their own entries are in a small D1 database.
   This repo holds only the code and a set of fictional demo entries.
 - **Small.** One Worker (`worker.js`), two HTML pages, no framework and no build step. Runs on
   Cloudflare's free plan.
@@ -71,9 +72,10 @@ npm run data:forget -- <Discord id>
 ```
 
 It removes the person from the live record and from everyone's ranking, rewrites every backup in KV
-without them, cleans the local working copy and saved Jev scores, and leaves their id on a do-not-list
-list so a later update cannot add them back. It cannot reach their Discord messages or anything
-TypeSafe AI kept from scoring requests.
+without them, deletes what they added themselves from D1, cleans the local working copy and saved Jev
+scores, and leaves their id on a do-not-list list so a later update cannot add them back. It cannot
+reach their Discord messages, anything TypeSafe AI kept from scoring requests, or D1's own recoverable
+history (7 days on the free plan, 30 on paid).
 
 ## Setup
 
@@ -93,10 +95,13 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and No
    npm install
    npx wrangler login
    ```
-3. **Create the private data store** and paste the id it prints into `wrangler.jsonc`.
+3. **Create the private data stores** and paste the ids they print into `wrangler.jsonc`.
    ```sh
-   npx wrangler kv namespace create DIRECTORY
+   npx wrangler kv namespace create DIRECTORY     # the directory itself
+   npx wrangler d1 create sqs-catalog             # what members add to their own entries
    ```
+   The table inside the database is made on first use. Without the database the site still works;
+   members just are not offered a way to add to their entries.
 4. **Set the server and the address.** In `wrangler.jsonc`, put your Discord server id in
    `DISCORD_GUILD_ID`, optionally a required role id in `DISCORD_ROLE_ID` (delete the line to let in
    every member), and your own domain in `routes`. The domain has to be on your Cloudflare account
@@ -122,8 +127,10 @@ npm run data:mesh     # optional: rank who meshes with whom (needs TYPESAFE_API_
 npm run data:push     # checks the file, backs up the previous version in KV, uploads
 ```
 
-`data:mesh` asks Jev two things about each pair of people (how close their interests are, and whether
-one is looking for something the other offers) and keeps each person's best matches, in order. It
+`data:mesh` asks Jev six things about each pair of people: how specific the overlap in their interests
+is, whether each is someone the other says they want to meet (asked in both directions), whether each
+could help with what the other is doing (both directions), and whether they share a pastime. A
+person's ranking weights what they asked for and the specific overlap most. It
 sends the pair's subject tags and intro text to TypeSafe AI and nothing else. Each pair is scored
 once, so a first run on N people makes N×(N−1)/2 requests and later runs only cover new or edited
 entries. Without it the site works the same, just without the "For you" order.

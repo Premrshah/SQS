@@ -87,6 +87,36 @@ function get(env, path, cookies = '', headers = { 'X-Catalog-Page': '1', 'Sec-Fe
   }), env);
 }
 
+// Sends what the page sends when a member saves additions to their own entry.
+function post(env, path, body, cookies = '', headers = { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'same-origin' }) {
+  return worker.fetch(new Request(ORIGIN + path, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json', ...(cookies ? { Cookie: cookies } : {}) },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  }), env);
+}
+
+// A stand-in for the D1 table that holds what members add to their own entries.
+function fakeDb() {
+  const rows = new Map();
+  return {
+    rows,
+    prepare(sql) {
+      let values = [];
+      const statement = {
+        bind(...given) { values = given; return statement; },
+        async run() {
+          if (sql.startsWith('INSERT')) rows.set(values[0], { member_id: values[0], links: values[1], contact: values[2] });
+          if (sql.startsWith('DELETE')) rows.delete(values[0]);
+          return { success: true };
+        },
+        async all() { return { results: values.filter((id) => rows.has(id)).map((id) => rows.get(id)) }; },
+      };
+      return statement;
+    },
+  };
+}
+
 function cookiesFrom(response) {
   return response.headers.getSetCookie()
     .map((line) => line.split(';')[0])
@@ -605,4 +635,147 @@ test('a misconfigured deployment fails closed', async () => {
     assert.equal(response.status, 500);
     assert.doesNotMatch(await response.text(), /directory page|sign-in page/);
   }
+});
+
+// ---------- members adding links and contact details to their own entries ----------
+
+const TWO_PEOPLE = JSON.stringify({ students: [
+  { id: '42', name: 'Maya', discord: 'maya', intro: 'x', posted: '2026-01-02', links: [{ label: 'GitHub', url: 'https://github.com/maya' }] },
+  { id: '7', name: 'Other', discord: 'other', intro: 'y', posted: '2026-01-01' },
+] });
+const withDb = (overrides = {}) => { const DB = fakeDb(); return makeEnv({ DB, DIRECTORY: { get: async () => TWO_PEOPLE }, ...overrides }); };
+
+test('a member can add links and contact details to their own entry, and only their own', async (t) => {
+  fakeDiscord(t);
+  const env = withDb();
+  const { cookies } = await signIn(env, 'member'); // Discord id 42
+  const list = async (who = cookies) => (await get(env, '/api/directory', who)).json();
+
+  const before = await list();
+  assert.equal(before.canEdit, true);
+  assert.deepEqual(before.entries[0].added, { links: [], contact: [] });
+  assert.equal('added' in before.entries[1], false);
+
+  // The body names someone else's id. It is ignored: the entry comes from the session.
+  const saved = await post(env, '/api/me', {
+    id: '7', member_id: '7',
+    links: ['linkedin.com/in/maya', 'https://github.com/maya/'],
+    contact: [{ label: 'Email', value: 'maya@example.com' }],
+  }, cookies);
+  assert.equal(saved.status, 200);
+  const reply = await saved.json();
+  // The link they already had from their intro is not shown twice.
+  assert.deepEqual(reply.links.map((link) => link.label), ['GitHub', 'LinkedIn']);
+  assert.equal(reply.hasContact, true);
+  assert.deepEqual([...env.DB.rows.keys()], ['42']);
+
+  const after = await list();
+  assert.deepEqual(after.entries[0].links.map((link) => link.url), ['https://github.com/maya', 'https://linkedin.com/in/maya']);
+  assert.equal(after.entries[0].hasContact, true);
+  assert.equal(after.entries[0].added.contact[0].value, 'maya@example.com');
+  assert.deepEqual(after.entries[1].links, []);
+  assert.doesNotMatch(JSON.stringify(after), /maya@example\.com.*maya@example\.com.*maya@example\.com/);
+
+  // Another signed-in member sees the link, gets the contact detail on request, and cannot see or change what was added.
+  const visitor = await signIn(env, 'norole'); // Discord id 44, no entry
+  const theirs = await list(visitor.cookies);
+  assert.equal(theirs.canEdit, false);
+  const maya = theirs.entries.find((person) => person.name === 'Maya');
+  assert.deepEqual(maya.links.map((link) => link.label), ['GitHub', 'LinkedIn']);
+  assert.equal('added' in maya, false);
+  assert.doesNotMatch(JSON.stringify(theirs), /maya@example\.com/);
+  const detail = await (await get(env, `/api/entry?key=${maya.key}&v=${theirs.version}`, visitor.cookies)).json();
+  assert.deepEqual(detail.contact, [{ label: 'Email', value: 'maya@example.com' }]);
+  assert.equal((await post(env, '/api/me', { links: ['example.com'] }, visitor.cookies)).status, 403);
+  assert.deepEqual([...env.DB.rows.keys()], ['42']);
+
+  // Saving an empty set removes the row altogether.
+  assert.equal((await post(env, '/api/me', { links: [], contact: [] }, cookies)).status, 200);
+  assert.equal(env.DB.rows.size, 0);
+  assert.deepEqual((await list()).entries[0].links.map((link) => link.label), ['GitHub']);
+});
+
+test('what a member tries to add is checked before it is kept', async (t) => {
+  fakeDiscord(t);
+  const env = withDb();
+  const { cookies } = await signIn(env, 'member');
+  const refused = {
+    'a script address': { links: ['javascript:alert(1)'] },
+    'a data address': { links: ['data:text/html,hi'] },
+    'an address with a password in it': { links: ['https://user:pass@example.com'] },
+    'a word that is not an address': { links: ['hello'] },
+    'too many links': { links: Array.from({ length: 9 }, (_, i) => `example.com/${i}`) },
+    'too many contact details': { contact: Array.from({ length: 6 }, (_, i) => ({ label: 'Other', value: 'v' + i })) },
+    'a contact kind that does not exist': { contact: [{ label: '<b>Admin</b>', value: 'x' }] },
+    'an email that is not one': { contact: [{ label: 'Email', value: 'not an email' }] },
+    'a contact detail that is far too long': { contact: [{ label: 'Other', value: 'x'.repeat(101) }] },
+    'a list instead of an object': ['example.com'],
+  };
+  for (const [name, body] of Object.entries(refused)) {
+    const response = await post(env, '/api/me', body, cookies);
+    assert.equal(response.status, 400, name);
+    assert.ok((await response.json()).message, name);
+  }
+  assert.equal((await post(env, '/api/me', '{not json', cookies)).status, 400);
+  assert.equal((await post(env, '/api/me', { links: ['example.com/' + 'x'.repeat(9000)] }, cookies)).status, 413);
+  assert.equal(env.DB.rows.size, 0);
+
+  // What is kept is tidied: a missing "https://" is added, and line breaks cannot be smuggled in.
+  await post(env, '/api/me', { links: ['  Example.com/Me  '], contact: [{ label: 'Telegram', value: '@maya\nEmail: fake@example.com' }] }, cookies);
+  const row = env.DB.rows.get('42');
+  assert.deepEqual(JSON.parse(row.links), [{ label: 'example.com', url: 'https://example.com/Me' }]);
+  assert.doesNotMatch(JSON.parse(row.contact)[0].value, /\n/);
+});
+
+test('saving is refused for anyone who is not a signed-in member using the page', async (t) => {
+  fakeDiscord(t);
+  const env = withDb({ DETAIL_LIMITER: { limit: async ({ key }) => ({ success: !(key === 'edit:42' && ++env.edits > 2) }) } });
+  env.edits = 0;
+  const { cookies } = await signIn(env, 'member');
+  const body = { links: ['example.com'] };
+
+  assert.equal((await post(env, '/api/me', body)).status, 401);
+  assert.equal((await post(env, '/api/me', body, cookies, {})).status, 403);
+  assert.equal((await post(env, '/api/me', body, cookies, { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await get(env, '/api/me', cookies)).status, 405);
+  for (const method of ['PUT', 'DELETE', 'PATCH']) {
+    assert.equal((await worker.fetch(new Request(ORIGIN + '/api/me', { method, headers: { Cookie: cookies, 'X-Catalog-Page': '1' } }), env)).status, 405, method);
+  }
+  assert.equal((await worker.fetch(new Request(ORIGIN + '/api/directory', { method: 'POST', headers: { Cookie: cookies, 'X-Catalog-Page': '1' } }), env)).status, 405);
+  assert.equal(env.DB.rows.size, 0);
+
+  // Saves are rate limited per member like everything else.
+  assert.equal((await post(env, '/api/me', body, cookies)).status, 200);
+  assert.equal((await post(env, '/api/me', body, cookies)).status, 200);
+  assert.equal((await post(env, '/api/me', body, cookies)).status, 429);
+});
+
+test('additions need somewhere to be kept, a real entry, and survive bad stored rows', async (t) => {
+  fakeDiscord(t);
+  // No store configured: the catalog works, and adding is simply not offered.
+  const plain = makeEnv({ DIRECTORY: { get: async () => TWO_PEOPLE } });
+  const first = await signIn(plain, 'member');
+  assert.equal((await (await get(plain, '/api/directory', first.cookies)).json()).canEdit, false);
+  assert.equal((await post(plain, '/api/me', { links: ['example.com'] }, first.cookies)).status, 501);
+
+  // Demo data: the first entry only stands in for the viewer, so it cannot be added to.
+  const demo = withDb({ DIRECTORY: { get: async () => JSON.stringify({ demo: true, students: [{ id: 'demo-01', name: 'Demo', intro: 'x' }] }) } });
+  const second = await signIn(demo, 'member');
+  assert.equal((await (await get(demo, '/api/directory', second.cookies)).json()).canEdit, false);
+  assert.equal((await post(demo, '/api/me', { links: ['example.com'] }, second.cookies)).status, 403);
+
+  // A stored row that cannot be read, or that no longer passes the checks, is shown as nothing added.
+  const env = withDb();
+  env.DB.rows.set('42', { member_id: '42', links: '{broken', contact: '[]' });
+  env.DB.rows.set('7', { member_id: '7', links: JSON.stringify([{ label: 'Bad', url: 'javascript:alert(1)' }]), contact: '[]' });
+  const third = await signIn(env, 'member');
+  const data = await (await get(env, '/api/directory', third.cookies)).json();
+  assert.deepEqual(data.entries.map((person) => person.links.length), [1, 0]);
+
+  // If the store itself fails, the catalog still loads.
+  const failing = withDb();
+  failing.DB.prepare = () => { throw new Error('store is down'); };
+  t.mock.method(console, 'error', () => {});
+  const fourth = await signIn(failing, 'member');
+  assert.equal((await get(failing, '/api/directory', fourth.cookies)).status, 200);
 });

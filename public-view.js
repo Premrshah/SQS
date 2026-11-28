@@ -1,6 +1,7 @@
 // Everything about the directory that is allowed to leave the server is produced here:
 // a page of summaries for the list, and one person's full intro and contact details on request.
 // Discord ids, dates, the opt-out list, sync bookkeeping and other people's rankings never go out.
+// It also checks and merges the links and contact details members add to their own entries.
 
 export const PAGE_SIZE = 20;
 
@@ -66,12 +67,82 @@ function prepare(doc, viewer) {
     mine = kept.findIndex((student) => !hasDiscordId(student) && String(student.discord || '').toLowerCase() === viewerName);
   }
   // Demo data has nobody real in it, so the first demo entry stands in for the viewer.
-  if (mine === -1 && doc.demo && kept.length) mine = 0;
+  const standIn = mine === -1 && Boolean(doc.demo) && kept.length > 0;
+  if (standIn) mine = 0;
 
   const channel = String((doc.source && doc.source.channelUrl) || '');
   const channelUrl = /^https:\/\/discord\.com\/channels\/\d+\/\d+\/?$/.test(channel) ? channel.replace(/\/$/, '') : null;
-  return { doc, kept, mine, channelUrl };
+  return { doc, kept, mine, standIn, channelUrl };
 }
+
+// The Discord id of the viewer's own entry, or null if they have none. This is what a member's own
+// additions are stored under, so the demo stand-in does not count.
+export function ownEntryId(doc, viewer) {
+  const { kept, mine, standIn } = prepare(doc, viewer);
+  return mine !== -1 && !standIn ? kept[mine].id : null;
+}
+
+// ---------- links and contact details members add themselves ----------
+
+export const MAX_ADDED_LINKS = 8;
+export const MAX_ADDED_CONTACT = 5;
+export const CONTACT_KINDS = ['Email', 'Instagram', 'X', 'Telegram', 'Phone', 'Other'];
+
+const SITES = [
+  [/(^|\.)github\.com$/, 'GitHub'], [/(^|\.)linkedin\.com$/, 'LinkedIn'], [/(^|\.)(x|twitter)\.com$/, 'X'],
+  [/(^|\.)instagram\.com$/, 'Instagram'], [/(^|\.)(youtube\.com|youtu\.be)$/, 'YouTube'], [/(^|\.)substack\.com$/, 'Substack'],
+  [/(^|\.)tiktok\.com$/, 'TikTok'], [/(^|\.)tumblr\.com$/, 'Tumblr'], [/^scholar\.google\.com$/, 'Google Scholar'],
+  [/(^|\.)medium\.com$/, 'Medium'], [/(^|\.)devpost\.com$/, 'Devpost'], [/(^|\.)huggingface\.co$/, 'Hugging Face'],
+  [/(^|\.)bsky\.app$/, 'Bluesky'], [/(^|\.)linktr\.ee$/, 'Linktree'],
+];
+// What a link is called on the page: the site's name if it is a well-known one, otherwise its address.
+export function labelFor(url) {
+  const host = new URL(url).hostname.toLowerCase();
+  const known = SITES.find(([pattern]) => pattern.test(host));
+  return known ? known[1] : host.replace(/^www\./, '');
+}
+const linkKey = (url) => String(url).replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '').toLowerCase();
+
+// Checks what a member sent (or what was stored) and returns it in a known-good shape:
+// { value: { links: [{ label, url }], contact: [{ label, value }] } }, or { error } saying why not.
+export function cleanAdditions(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'Nothing to save.' };
+  const rawLinks = Array.isArray(input.links) ? input.links : [];
+  const rawContact = Array.isArray(input.contact) ? input.contact : [];
+  if (rawLinks.length > MAX_ADDED_LINKS) return { error: `You can add up to ${MAX_ADDED_LINKS} links.` };
+  if (rawContact.length > MAX_ADDED_CONTACT) return { error: `You can add up to ${MAX_ADDED_CONTACT} contact details.` };
+
+  const links = [];
+  for (const item of rawLinks) {
+    let text = String(typeof item === 'string' ? item : (item && item.url) || '').trim();
+    if (!text) continue;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) text = 'https://' + text;   // "example.com/me" is fine
+    let url;
+    try { url = new URL(text); } catch { return { error: 'That link is not a web address.' }; }
+    if (!/^https?:$/.test(url.protocol) || !url.hostname.includes('.') || url.username || url.password || text.length > 300) {
+      return { error: 'Links have to be ordinary web addresses, like https://example.com/you.' };
+    }
+    const href = url.toString();
+    if (!links.some((link) => linkKey(link.url) === linkKey(href))) links.push({ label: labelFor(href), url: href });
+  }
+
+  const contact = [];
+  for (const item of rawContact) {
+    const label = item && CONTACT_KINDS.includes(item.label) ? item.label : null;
+    const value = String((item && item.value) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    if (!label || !value) return { error: 'Each contact detail needs a kind and a value.' };
+    if (value.length > 100) return { error: 'A contact detail can be at most 100 characters.' };
+    if (label === 'Email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { error: 'That email address does not look right.' };
+    if (!contact.some((other) => other.value.toLowerCase() === value.toLowerCase())) contact.push({ label, value });
+  }
+  return { value: { links, contact } };
+}
+
+const NOTHING_ADDED = { links: [], contact: [] };
+// What someone added, read defensively: anything stored that no longer passes the checks is dropped.
+const addedBy = (extra) => (extra && cleanAdditions(extra).value) || NOTHING_ADDED;
+const mergeLinks = (own, added) => [...own, ...added.filter((link) => !own.some((other) => linkKey(other.url) === linkKey(link.url)))];
+const mergeContact = (own, added) => [...own, ...added.filter((item) => !own.some((other) => other.value.toLowerCase() === item.value.toLowerCase()))];
 
 // A label the person who runs the catalog gives an entry, such as "Academy Staff". It is not a
 // subject: it is never sent for matching, only shown and searchable.
@@ -130,7 +201,7 @@ export function listView(doc, viewer, query = {}) {
   const page = Math.max(0, Math.floor(Number(query.page) || 0));
   const slice = found.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
-  return {
+  const around = {
     demo: Boolean(doc && doc.demo),
     total: kept.length,
     matched: found.length,
@@ -140,15 +211,26 @@ export function listView(doc, viewer, query = {}) {
     sort,
     page,
     more: (page + 1) * PAGE_SIZE < found.length,
-    entries: slice.map((index) => summary(kept[index], index, channelUrl, terms, index === mine)),
+  };
+  return {
+    // The Discord ids of the people on this page, for the server to look up what they added to
+    // their entries. These stay on the server.
+    memberIds: slice.map((index) => kept[index].id),
+    // additions: Map of Discord id -> { links, contact } that the member added themselves.
+    build(additions = new Map()) {
+      return {
+        ...around,
+        entries: slice.map((index) => summary(kept[index], index, channelUrl, terms, index === mine, addedBy(additions.get(kept[index].id)))),
+      };
+    },
   };
 }
 
-function summary(student, index, channelUrl, terms, isViewer) {
+function summary(student, index, channelUrl, terms, isViewer, added) {
   const intro = String(student.intro || '').trim();
   const cut = excerptOf(intro);
   const shown = cut ? cut.text : intro;
-  const links = linksOf(student);
+  const links = mergeLinks(linksOf(student), added.links);
   const firstMessage = String((student.messageIds || [])[0] || '');
   const badge = badgeOf(student);
   const visible = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
@@ -166,9 +248,10 @@ function summary(student, index, channelUrl, terms, isViewer) {
     hit: Boolean(cut) && terms.some((term) => !visible.includes(term)),
     links,
     introUrl: channelUrl && /^\d+$/.test(firstMessage) ? `${channelUrl}/${firstMessage}` : null,
-    hasContact: contactOf(student).length > 0,
+    hasContact: contactOf(student).length + added.contact.length > 0,
     ...(badge ? { badge } : {}),
-    ...(isViewer ? { you: true } : {}),
+    // Only on the viewer's own entry: what they added themselves, so they can change it.
+    ...(isViewer ? { you: true, added } : {}),
   };
 }
 
@@ -177,5 +260,22 @@ export function detailView(doc, viewer, key) {
   const { kept } = prepare(doc, viewer);
   const student = Number.isInteger(key) ? kept[key] : null;
   if (!student) return null;
-  return { intro: String(student.intro || '').trim(), contact: contactOf(student) };
+  return {
+    memberId: student.id,   // for the server only
+    build(extra) {
+      return { intro: String(student.intro || '').trim(), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
+    },
+  };
+}
+
+// What the viewer's own entry shows once their additions are merged in. Used to answer a save.
+export function ownSummary(doc, viewer, extra) {
+  const { kept, mine, standIn } = prepare(doc, viewer);
+  if (mine === -1 || standIn) return null;
+  const added = addedBy(extra);
+  return {
+    added,
+    links: mergeLinks(linksOf(kept[mine]), added.links),
+    hasContact: contactOf(kept[mine]).length + added.contact.length > 0,
+  };
 }
