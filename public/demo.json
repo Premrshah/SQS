@@ -1,0 +1,510 @@
+{
+  "demo": true,
+  "updated": "2026-11-28",
+  "source": {
+    "channelUrl": "https://discord.com/channels/100000000000000000/200000000000000000",
+    "lastMessageId": null
+  },
+  "optOut": [],
+  "students": [
+    {
+      "id": "demo-01",
+      "name": "Maya",
+      "discord": "mayabuilds",
+      "age": 17,
+      "location": "Toronto, Canada",
+      "subjects": [
+        "Machine Learning",
+        "Mathematics"
+      ],
+      "intro": "Hey everyone! I'm Maya, 17, from Toronto. I got into machine learning after trying to train a model to read my own terrible handwriting. It still can't, but now I'm hooked on interpretability and why neural nets learn what they learn.\n\nRight now I'm working through linear algebra properly instead of just vibing with numpy, and reproducing small interpretability papers on toy models. Last month I finally got a sparse autoencoder to find a feature that tracks whether a number is prime, which made my whole week.\n\nOutside of that I row, badly, and I run a coding club at my school. Would love to find people to read papers with! My DMs are open, or email works too.",
+      "links": [
+        {
+          "label": "GitHub",
+          "url": "https://example.com/github/mayabuilds"
+        },
+        {
+          "label": "Website",
+          "url": "https://example.com/maya"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Email",
+          "value": "maya@example.com"
+        }
+      ],
+      "posted": "2026-11-21",
+      "messageIds": [
+        "300000000000000001"
+      ],
+      "matches": [
+        {
+          "id": "demo-11",
+          "why": "Asks whether ML models are good models of the visual cortex, which is your interpretability question from the other side. Wants paper recommendations, and you want people to read papers with."
+        },
+        {
+          "id": "demo-07",
+          "why": "Learning proof-writing while you work through linear algebra properly, and likes making maths visible in code."
+        },
+        {
+          "id": "demo-12",
+          "why": "Writes fiction about machines that almost understand people. You study what they actually learn."
+        }
+      ]
+    },
+    {
+      "id": "demo-02",
+      "name": "Arjun",
+      "discord": "arjun.exe",
+      "age": 16,
+      "location": "Bengaluru, India",
+      "subjects": [
+        "Physics",
+        "Astronomy"
+      ],
+      "intro": "hi all, arjun here (16, bengaluru). I do astrophotography from my terrace when the city smog allows it and I'm prepping for the physics olympiad. obsessed with general relativity even though the math is currently way above my pay grade. always down to talk telescopes, orbital mechanics, or why pluto deserved better.",
+      "links": [
+        {
+          "label": "Instagram",
+          "url": "https://example.com/instagram/arjun.exe"
+        }
+      ],
+      "contact": [],
+      "posted": "2026-11-17",
+      "messageIds": [
+        "300000000000000002"
+      ],
+      "matches": [
+        {
+          "id": "demo-10",
+          "why": "Does solid-state physics in a research lab and invites questions about getting into undergraduate research."
+        },
+        {
+          "id": "demo-08",
+          "why": "Builds sensor hardware and worries about calibration, the same problem you have getting clean data through city smog."
+        },
+        {
+          "id": "demo-07",
+          "why": "Also competes, in programming rather than physics, and is working on the proof-writing olympiad maths needs."
+        }
+      ]
+    },
+    {
+      "id": "demo-03",
+      "name": "Sofía",
+      "discord": "sofi_writes",
+      "age": 18,
+      "location": "Buenos Aires, Argentina",
+      "subjects": [
+        "Neuroscience",
+        "Writing"
+      ],
+      "intro": "Hola! I'm Sofía, 18, starting university in Buenos Aires in March. I'm fascinated by memory: how the brain decides what to keep and what to throw away. I write a small newsletter where I try to explain neuroscience papers in plain Spanish and English. Looking for people who like both science and words.",
+      "links": [
+        {
+          "label": "Substack",
+          "url": "https://example.com/substack/sofi"
+        },
+        {
+          "label": "X",
+          "url": "https://example.com/x/sofi_writes"
+        }
+      ],
+      "contact": [],
+      "posted": "2026-11-12",
+      "messageIds": [
+        "300000000000000003"
+      ],
+      "matches": [
+        {
+          "id": "demo-11",
+          "why": "Works on computational neuroscience and brain-computer interfaces. A good source of papers for your newsletter."
+        },
+        {
+          "id": "demo-12",
+          "why": "Thinks about minds and writes short fiction: the science-and-words person you said you were looking for."
+        },
+        {
+          "id": "demo-06",
+          "why": "Translates economics explainers into German the way you write neuroscience in Spanish and English."
+        }
+      ]
+    },
+    {
+      "id": "demo-04",
+      "name": "Kenji",
+      "discord": "kenjit",
+      "age": 19,
+      "location": "Osaka, Japan",
+      "subjects": [
+        "Robotics",
+        "Engineering",
+        "Computer Science"
+      ],
+      "intro": "Kenji, 19, Osaka. First-year engineering student. I build small walking robots (most of them fall over) and write embedded Rust for fun. Currently trying to get a quadruped to climb stairs using a controller trained in simulation.\n\nHappy to help anyone getting started with microcontrollers or ROS.",
+      "links": [
+        {
+          "label": "GitHub",
+          "url": "https://example.com/github/kenjit"
+        },
+        {
+          "label": "YouTube",
+          "url": "https://example.com/youtube/kenjit"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Email",
+          "value": "kenji@example.com"
+        }
+      ],
+      "posted": "2026-11-05",
+      "messageIds": [
+        "300000000000000004"
+      ],
+      "matches": [
+        {
+          "id": "demo-08",
+          "why": "Runs 14 low-cost air quality sensors and is asking for calibration help. You offered help with microcontrollers."
+        },
+        {
+          "id": "demo-09",
+          "why": "Ships small, polished web tools and wants collaborators. A dashboard for your robots would suit."
+        },
+        {
+          "id": "demo-07",
+          "why": "Strong on algorithms and on visualising them, useful when the stair-climbing controller misbehaves."
+        }
+      ]
+    },
+    {
+      "id": "demo-05",
+      "name": "Amara",
+      "discord": "amara.o",
+      "age": 17,
+      "location": "Lagos, Nigeria",
+      "subjects": [
+        "Biology",
+        "Chemistry"
+      ],
+      "intro": "Hi! I'm Amara, I'm 17 and I live in Lagos. I want to work on malaria diagnostics someday. Last year I ran a small project testing low-cost paper microscopes in my school lab.\n\n(sorry, hit enter too early!) I love molecular biology and organic chemistry, and I'm applying to universities this cycle so I'm also happy to trade essay feedback. Ask me about foldable microscopes, I will not stop talking.",
+      "links": [
+        {
+          "label": "LinkedIn",
+          "url": "https://example.com/linkedin/amara"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Email",
+          "value": "amara@example.com"
+        }
+      ],
+      "posted": "2026-10-29",
+      "messageIds": [
+        "300000000000000005",
+        "300000000000000105"
+      ],
+      "matches": [
+        {
+          "id": "demo-10",
+          "why": "A chemistry undergrad in a research lab who invites questions about getting into research, right as you apply."
+        },
+        {
+          "id": "demo-08",
+          "why": "Also builds low-cost instruments for a real community problem. Compare notes on making cheap hardware trustworthy."
+        },
+        {
+          "id": "demo-03",
+          "why": "Writes about science for a general audience and starts university soon. A natural partner for trading essay feedback."
+        }
+      ]
+    },
+    {
+      "id": "demo-06",
+      "name": "Lukas",
+      "discord": "lukas_h",
+      "age": null,
+      "location": "Berlin, Germany",
+      "subjects": [
+        "Economics",
+        "Philosophy"
+      ],
+      "intro": "Lukas from Berlin. I read too much about development economics and moral philosophy and not enough of my actual homework. Interested in how you measure whether aid actually works, and in the ethics of doing so. I run a tiny reading group, currently on Sen's Development as Freedom, and before that we spent two months arguing about whether randomized trials can tell you anything about policy at scale. I also translate economics explainers into German for a student magazine, tutor maths on weekends, and am slowly building a dataset of municipal budgets because nobody else seems to want to. DM me if you want in on the reading group, or if you have strong opinions about cash transfers.",
+      "links": [
+        {
+          "label": "Website",
+          "url": "https://example.com/lukas"
+        },
+        {
+          "label": "X",
+          "url": "https://example.com/x/lukas_h"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Email",
+          "value": "lukas@example.com"
+        }
+      ],
+      "posted": "2026-10-24",
+      "messageIds": [
+        "300000000000000006"
+      ],
+      "matches": [
+        {
+          "id": "demo-12",
+          "why": "Reads philosophy of mind and wants to swap drafts. A likely recruit for your reading group."
+        },
+        {
+          "id": "demo-08",
+          "why": "Collects neighbourhood air quality data for public use, close in spirit to your municipal budgets dataset."
+        },
+        {
+          "id": "demo-03",
+          "why": "Runs a bilingual newsletter explaining research, much as you translate economics explainers."
+        }
+      ]
+    },
+    {
+      "id": "demo-07",
+      "name": "Priya",
+      "discord": "priyaplots",
+      "age": 15,
+      "location": "London, UK",
+      "subjects": [
+        "Mathematics",
+        "Computer Science"
+      ],
+      "intro": "hello!! priya, 15, london 🇬🇧\n\ni love combinatorics and competitive programming (mostly codeforces, mostly losing). currently trying to learn proof-writing properly.\n\nalso i make visualisations of sorting algorithms that nobody asked for. excited to be here :)",
+      "links": [
+        {
+          "label": "GitHub",
+          "url": "https://example.com/github/priyaplots"
+        }
+      ],
+      "contact": [],
+      "posted": "2026-10-19",
+      "messageIds": [
+        "300000000000000007"
+      ],
+      "matches": [
+        {
+          "id": "demo-01",
+          "why": "Working through linear algebra properly while you learn proof-writing, and runs a coding club."
+        },
+        {
+          "id": "demo-09",
+          "why": "Cares about calm, polished interfaces. Your sorting visualisations could use that eye."
+        },
+        {
+          "id": "demo-04",
+          "why": "Writes embedded Rust and trains controllers in simulation: algorithm problems with a robot attached."
+        }
+      ]
+    },
+    {
+      "id": "demo-08",
+      "name": "Noah",
+      "discord": "noahk",
+      "age": 18,
+      "location": "Chicago, USA",
+      "subjects": [
+        "Climate Science",
+        "Engineering"
+      ],
+      "intro": "Hey, I'm Noah (18, Chicago). Gap year right now, working on a low-cost air quality sensor network for my neighborhood. 14 sensors up so far. Interested in climate tech, atmospheric science, and hardware that normal people can actually afford. Would love feedback from anyone who knows calibration or data viz.",
+      "links": [
+        {
+          "label": "Website",
+          "url": "https://example.com/noah"
+        },
+        {
+          "label": "GitHub",
+          "url": "https://example.com/github/noahk"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Email",
+          "value": "noah@example.com"
+        }
+      ],
+      "posted": "2026-10-11",
+      "messageIds": [
+        "300000000000000008"
+      ],
+      "matches": [
+        {
+          "id": "demo-04",
+          "why": "Offers help with microcontrollers and builds hardware that has to survive the real world."
+        },
+        {
+          "id": "demo-09",
+          "why": "Designs and codes small web tools. The data viz feedback you asked for."
+        },
+        {
+          "id": "demo-10",
+          "why": "Works on electrochemistry in a lab. Many low-cost gas sensors are electrochemical cells, so calibration is home ground."
+        }
+      ]
+    },
+    {
+      "id": "demo-09",
+      "name": "Linh",
+      "discord": "linh.ng",
+      "age": 16,
+      "location": "Hanoi, Vietnam",
+      "subjects": [
+        "Design",
+        "Computer Science"
+      ],
+      "intro": "Hi, I'm Linh, 16, from Hanoi. I design and code small web tools. My favourite so far is a Vietnamese typing practice game my little brother's whole class now uses. I care a lot about typography and making interfaces that feel calm. Looking for collaborators who want to ship something small and polished.",
+      "links": [
+        {
+          "label": "Website",
+          "url": "https://example.com/linh"
+        },
+        {
+          "label": "Instagram",
+          "url": "https://example.com/instagram/linh.ng"
+        }
+      ],
+      "contact": [
+        {
+          "label": "Telegram",
+          "value": "@linh_ng"
+        }
+      ],
+      "posted": "2026-10-03",
+      "messageIds": [
+        "300000000000000009"
+      ],
+      "matches": [
+        {
+          "id": "demo-07",
+          "why": "Makes algorithm visualisations for fun and writes fast code. A small, polished tool would be a good joint project."
+        },
+        {
+          "id": "demo-08",
+          "why": "Has live sensor data and wants help presenting it."
+        },
+        {
+          "id": "demo-03",
+          "why": "Runs a newsletter and cares about clear words, a real reader-facing project for your typography."
+        }
+      ]
+    },
+    {
+      "id": "demo-10",
+      "name": "Tomás",
+      "discord": "tomas_r",
+      "age": 20,
+      "location": "Lisbon, Portugal",
+      "subjects": [
+        "Chemistry",
+        "Physics"
+      ],
+      "intro": "Tomás, 20, chemistry undergrad in Lisbon. I work in a lab on battery electrolytes (mostly washing glassware, sometimes science). Into electrochemistry, solid-state physics, and explaining both badly at parties. Ask me anything about getting into undergraduate research.",
+      "links": [
+        {
+          "label": "LinkedIn",
+          "url": "https://example.com/linkedin/tomas"
+        }
+      ],
+      "contact": [],
+      "posted": "2026-09-27",
+      "messageIds": [
+        "300000000000000010"
+      ],
+      "matches": [
+        {
+          "id": "demo-05",
+          "why": "Loves organic chemistry, has already run a lab project, and is applying to universities. Expect research questions."
+        },
+        {
+          "id": "demo-02",
+          "why": "Prepping for the physics olympiad and likes talking fundamentals. Solid-state questions welcome."
+        },
+        {
+          "id": "demo-08",
+          "why": "Needs calibration advice for low-cost air quality sensors, which is electrochemistry in the field."
+        }
+      ]
+    },
+    {
+      "id": "demo-11",
+      "name": "Zara",
+      "discord": "zara.k",
+      "age": 17,
+      "location": "Dubai, UAE",
+      "subjects": [
+        "Neuroscience",
+        "Machine Learning"
+      ],
+      "intro": "Hi everyone, Zara here, 17, based in Dubai. I'm interested in the overlap between brains and machines: computational neuroscience, brain-computer interfaces, and whether ML models are any good as models of the visual cortex. Just finished my first EEG project using a secondhand headset. Paper recommendations very welcome!",
+      "links": [
+        {
+          "label": "GitHub",
+          "url": "https://example.com/github/zara"
+        },
+        {
+          "label": "X",
+          "url": "https://example.com/x/zara.k"
+        }
+      ],
+      "contact": [],
+      "posted": "2026-09-20",
+      "messageIds": [
+        "300000000000000011"
+      ],
+      "matches": [
+        {
+          "id": "demo-01",
+          "why": "Reproduces interpretability papers and wants people to read papers with. You asked for paper recommendations."
+        },
+        {
+          "id": "demo-03",
+          "why": "Fascinated by memory and writes up neuroscience papers in plain language."
+        },
+        {
+          "id": "demo-04",
+          "why": "Builds hardware and writes embedded code, useful if the EEG project grows into a brain-computer interface."
+        }
+      ]
+    },
+    {
+      "id": "demo-12",
+      "name": "Eli",
+      "discord": "eli_makes",
+      "age": null,
+      "location": null,
+      "subjects": [
+        "Philosophy",
+        "Writing"
+      ],
+      "intro": "Eli. I mostly lurk. I like philosophy of mind, short stories, and long walks where I think about both. Currently writing a collection of very short fiction about machines that almost understand people. If you write, I'd love to swap drafts.",
+      "links": [],
+      "contact": [],
+      "posted": "2026-09-14",
+      "messageIds": [
+        "300000000000000012"
+      ],
+      "matches": [
+        {
+          "id": "demo-03",
+          "why": "Wants people who like both science and words, and writes regularly."
+        },
+        {
+          "id": "demo-06",
+          "why": "Runs a philosophy reading group and is glad to argue."
+        },
+        {
+          "id": "demo-11",
+          "why": "Asks whether models are good models of the brain. Real material for stories about machines that almost understand people."
+        }
+      ]
+    }
+  ]
+}

@@ -2,4 +2,102 @@
 
 # SQS Catalog
 
-Created in [T3 Code](https://t3.codes).
+A members-only directory for a Discord server, built from its introductions channel: every member's
+intro in full, searchable by subject, with their links and any contact details they chose to share.
+
+- **Members only.** Visitors sign in with Discord, and the site asks Discord whether they have joined the
+  server and, if you set one, whether they hold a particular role. Nothing is served until that passes.
+- **Starts with you.** A signed-in member sees their own entry first, followed by the people they are
+  most likely to work well with and why. Those matches are chosen when the directory is updated, from
+  what each person wrote, and each person only ever sees their own.
+- **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV.
+  This repo holds only the code and a set of fictional demo entries.
+- **Small.** One Worker (`worker.js`), two HTML pages, no framework and no build step. Runs on
+  Cloudflare's free plan.
+
+## How it fits together
+
+| Path | What it is |
+| --- | --- |
+| `worker.js` | Discord sign-in, the membership check, and the gate in front of everything else. |
+| `public-view.js` | Trims the stored directory down to what the page shows before anything is sent. |
+| `public/index.html` | The directory page. |
+| `public/login.html` | The sign-in page. |
+| `public/demo.json` | Fictional entries, shown until real data is synced. Also documents the data shape. |
+| `scripts/data.mjs` | Pulls the directory out of KV and pushes it back (with checks and a backup). |
+| `test/worker.test.mjs` | Tests for the gate. |
+
+Sign-in asks Discord for a single permission (`guilds.members.read`), uses it once to check membership of
+the server in `DISCORD_GUILD_ID` (and the role in `DISCORD_ROLE_ID`, when set), then discards the Discord
+token. The visitor gets a signed cookie that lasts 7 days, after which the check runs again, so someone
+who leaves or loses the role keeps access for at most a week. The cookie also carries their Discord id,
+which is how the server knows which entry is theirs; ids are never sent to the page.
+
+## Against scraping
+
+- Nothing is reachable without signing in, `robots.txt` disallows everything, and every response is
+  marked `noindex`.
+- The directory is only handed to the catalog page's own request. Opening the data address directly,
+  calling it from another site, or fetching it with a plain script gets a 403.
+- Each member can load it 20 times a minute. Going over that returns a 429 and logs the Discord
+  account, which is the only thing ever logged about a visitor.
+- What is sent is trimmed to what the page shows: no internal ids, dates, opt-out list or sync
+  bookkeeping, and nobody who opted out.
+
+This raises the effort and leaves a trail. It cannot stop a signed-in member from copying what they
+are allowed to read.
+
+## Setup
+
+You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and Node 20+.
+
+1. **Create a Discord application** at <https://discord.com/developers/applications>. Under **OAuth2**,
+   copy the Client ID, reset and copy the Client Secret, and add two redirects:
+   `http://localhost:8787/auth/callback` and `https://<your-site>/auth/callback`, then press
+   **Save Changes**. No bot is needed.
+
+   Discord matches these character for character. If sign-in ends on "Invalid OAuth2 redirect_uri",
+   the address people are visiting is not in that list: check for `http` vs `https`, a trailing slash,
+   or a different domain (a `workers.dev` address and a custom domain each need their own entry). The
+   Worker logs the exact address it sent each time someone starts signing in.
+2. **Install and sign in to Cloudflare.**
+   ```sh
+   npm install
+   npx wrangler login
+   ```
+3. **Create the private data store** and paste the id it prints into `wrangler.jsonc`.
+   ```sh
+   npx wrangler kv namespace create DIRECTORY
+   ```
+4. **Set the server and the address.** In `wrangler.jsonc`, put your Discord server id in
+   `DISCORD_GUILD_ID`, optionally a required role id in `DISCORD_ROLE_ID` (delete the line to let in
+   every member), and your own domain in `routes`. The domain has to be on your Cloudflare account
+   (its nameservers pointing at Cloudflare). To use the free `workers.dev` address instead, delete
+   `routes` and `dev.host` and set `workers_dev` to `true`.
+5. **Add the secrets and deploy.**
+   ```sh
+   npx wrangler secret put DISCORD_CLIENT_ID
+   npx wrangler secret put DISCORD_CLIENT_SECRET
+   npx wrangler secret put SESSION_SECRET      # any random string, 32+ characters: openssl rand -hex 32
+   npm run deploy
+   ```
+
+To run it locally, copy `.dev.vars.example` to `.dev.vars`, fill it in, and run `npm run dev`
+(<http://localhost:8787>).
+
+## Updating the directory
+
+```sh
+npm run data:pull     # KV -> private/directory.json
+# edit private/directory.json
+npm run data:push     # checks the file, backs up the previous version in KV, uploads
+```
+
+`private/` is git-ignored. The live site picks up a push on the next page load. Add `-- --local` to either
+command to work against the local store that `npm run dev` reads.
+
+## Tests
+
+```sh
+npm test
+```

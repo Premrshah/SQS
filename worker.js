@@ -1,0 +1,265 @@
+// SQS Catalog: a members-only directory.
+//
+// Nothing is served until the visitor signs in with Discord and Discord confirms
+// they are a member of the server. The directory itself lives in Workers KV, never
+// in this repository.
+
+import { publicView } from './public-view.js';
+
+const SESSION_COOKIE = 'sqs_session';
+const STATE_COOKIE = 'sqs_oauth_state';
+const SESSION_SECONDS = 7 * 24 * 60 * 60; // Membership is re-checked when this runs out.
+const DISCORD_API = 'https://discord.com/api/v10';
+const REQUIRED = ['DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET', 'DISCORD_GUILD_ID', 'SESSION_SECRET'];
+
+export default {
+  async fetch(request, env) {
+    let response;
+    try {
+      response = await route(request, env);
+    } catch (error) {
+      console.error(error);
+      response = new Response('Something went wrong.', { status: 500 });
+    }
+    return withSecurityHeaders(response);
+  },
+};
+
+async function route(request, env) {
+  const missing = REQUIRED.filter((name) => !env[name]);
+  if (missing.length || String(env.SESSION_SECRET).length < 32) {
+    const problem = missing.length ? `missing ${missing.join(', ')}` : 'SESSION_SECRET is shorter than 32 characters';
+    return new Response(`Not configured: ${problem}.`, { status: 500 });
+  }
+  if (request.method !== 'GET') return new Response('Method not allowed.', { status: 405 });
+
+  const url = new URL(request.url);
+  // Discord accepts only the exact redirect address registered for the app, so every local
+  // alias is sent to the one name that gets registered: localhost.
+  if (['127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)) {
+    url.hostname = 'localhost';
+    return redirect(url.toString());
+  }
+  switch (url.pathname) {
+    case '/':
+      return page(request, env, (await readSession(request, env)) ? '/index.html' : '/login.html');
+    case '/api/directory':
+      return directory(request, env);
+    case '/auth/login':
+      return login(url, env);
+    case '/auth/callback':
+      return callback(request, url, env);
+    case '/auth/logout':
+      return redirect('/', [cookie(SESSION_COOKIE, '', 0, url)]);
+    case '/robots.txt':
+      // Crawlers cannot get past sign-in anyway; this tells the polite ones not to try.
+      return new Response('User-agent: *\nDisallow: /\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    default:
+      return new Response('Not found.', { status: 404 });
+  }
+}
+
+// ---------- pages and data ----------
+
+async function page(request, env, path) {
+  const asset = await env.ASSETS.fetch(new URL(path, request.url));
+  return new Response(asset.body, {
+    status: asset.status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
+async function directory(request, env) {
+  const session = await readSession(request, env);
+  if (!session) return json({ error: 'sign_in_required' }, 401);
+
+  // Only the catalog page's own request is answered: not the address typed into a browser,
+  // not another site, and not a script that has not bothered to imitate the page.
+  const fetchSite = request.headers.get('Sec-Fetch-Site');
+  if (request.headers.get('X-Catalog-Page') !== '1' || (fetchSite && fetchSite !== 'same-origin')) {
+    return json({ error: 'page_only' }, 403);
+  }
+
+  // Each member gets a small allowance of loads per minute. Going over it is the one thing
+  // logged about a visitor, so that a scraper can be traced to a Discord account.
+  if (env.RATE_LIMITER) {
+    const { success } = await env.RATE_LIMITER.limit({ key: 'directory:' + (session.id || 'unknown') });
+    if (!success) {
+      console.log(`Rate limit reached by Discord user ${session.id || 'unknown'}`);
+      return json({ error: 'slow_down' }, 429, { 'Retry-After': '60' });
+    }
+  }
+
+  let stored = await env.DIRECTORY.get('directory');
+  if (!stored) {
+    // Nothing synced yet: fall back to the fictional demo entries.
+    stored = await (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
+  }
+  return json(publicView(JSON.parse(stored), { id: session.id, username: session.name }));
+}
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers },
+  });
+}
+
+// ---------- Discord sign-in ----------
+
+function login(url, env) {
+  // If Discord answers "Invalid OAuth2 redirect_uri", this exact address is missing from the
+  // app's OAuth2 > Redirects list in the Discord developer portal.
+  console.log(`Sign-in started. Redirect address sent to Discord: ${url.origin}/auth/callback`);
+  const state = randomToken();
+  const authorize = new URL('https://discord.com/oauth2/authorize');
+  authorize.search = new URLSearchParams({
+    client_id: env.DISCORD_CLIENT_ID,
+    response_type: 'code',
+    redirect_uri: url.origin + '/auth/callback',
+    // The only thing we ask Discord for: the visitor's membership in servers they belong to.
+    scope: 'guilds.members.read',
+    state,
+    prompt: 'none',
+  }).toString();
+  return redirect(authorize.toString(), [cookie(STATE_COOKIE, state, 600, url)]);
+}
+
+async function callback(request, url, env) {
+  const clearState = cookie(STATE_COOKIE, '', 0, url);
+  const deny = (reason) => redirect('/?denied=' + reason, [clearState]);
+
+  if (url.searchParams.get('error')) return deny('cancelled');
+  const code = url.searchParams.get('code');
+  const state = url.searchParams.get('state');
+  const expectedState = readCookie(request, STATE_COOKIE);
+  if (!code || !state || !expectedState || state !== expectedState) return deny('failed');
+
+  const tokenResponse = await fetch(DISCORD_API + '/oauth2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.DISCORD_CLIENT_ID,
+      client_secret: env.DISCORD_CLIENT_SECRET,
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: url.origin + '/auth/callback',
+    }).toString(),
+  });
+  if (!tokenResponse.ok) return deny('failed');
+  const token = (await tokenResponse.json()).access_token;
+  if (!token) return deny('failed');
+
+  // The membership check. Discord answers 404 when the account is not in the server.
+  const memberResponse = await fetch(
+    `${DISCORD_API}/users/@me/guilds/${encodeURIComponent(env.DISCORD_GUILD_ID)}/member`,
+    { headers: { Authorization: 'Bearer ' + token } },
+  );
+  if (memberResponse.status === 403 || memberResponse.status === 404) return deny('not_member');
+  if (!memberResponse.ok) return deny('failed');
+  const member = await memberResponse.json();
+  // `pending` means they clicked the invite but have not passed the server's membership screening.
+  if (member.pending) return deny('pending');
+  // Optionally, being in the server is not enough: they must also hold one particular role.
+  if (env.DISCORD_ROLE_ID && !(member.roles || []).includes(env.DISCORD_ROLE_ID)) return deny('no_role');
+
+  // The Discord token is not kept: it was only needed for the one check above.
+  // The session carries who they are (to find their own entry) and what was checked (so that
+  // changing the required server or role ends every session issued under the old rule).
+  const session = await sealSession(
+    {
+      id: member.user && member.user.id,
+      name: member.user && member.user.username,
+      guild: env.DISCORD_GUILD_ID,
+      role: env.DISCORD_ROLE_ID || '',
+      exp: Date.now() + SESSION_SECONDS * 1000,
+    },
+    env,
+  );
+  return redirect('/', [clearState, cookie(SESSION_COOKIE, session, SESSION_SECONDS, url)]);
+}
+
+// ---------- sessions: a signed cookie, no server-side storage ----------
+
+async function sealSession(data, env) {
+  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify(data)));
+  const signature = await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload));
+  return payload + '.' + toBase64Url(new Uint8Array(signature));
+}
+
+async function readSession(request, env) {
+  const [payload, signature] = (readCookie(request, SESSION_COOKIE) || '').split('.');
+  if (!payload || !signature) return null;
+  try {
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      await sessionKey(env),
+      fromBase64Url(signature),
+      new TextEncoder().encode(payload),
+    );
+    if (!valid) return null;
+    const data = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
+    const sameRule = data.guild === env.DISCORD_GUILD_ID && (data.role || '') === (env.DISCORD_ROLE_ID || '');
+    return sameRule && data.exp > Date.now() ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function sessionKey(env) {
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(env.SESSION_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  );
+}
+
+// ---------- small helpers ----------
+
+function cookie(name, value, maxAge, url) {
+  const secure = url.protocol === 'https:' ? '; Secure' : '';
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+function readCookie(request, name) {
+  for (const part of (request.headers.get('Cookie') || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return null;
+}
+
+function redirect(location, cookies = []) {
+  const headers = new Headers({ Location: location });
+  for (const value of cookies) headers.append('Set-Cookie', value);
+  return new Response(null, { status: 302, headers });
+}
+
+function randomToken() {
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(24)));
+}
+
+function toBase64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(text) {
+  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+}
+
+function withSecurityHeaders(response) {
+  const out = new Response(response.body, response);
+  out.headers.set('Cache-Control', 'no-store');
+  out.headers.set('X-Robots-Tag', 'noindex, nofollow');
+  out.headers.set('X-Content-Type-Options', 'nosniff');
+  out.headers.set('X-Frame-Options', 'DENY');
+  out.headers.set('Referrer-Policy', 'no-referrer');
+  out.headers.set(
+    'Content-Security-Policy',
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " +
+      "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
+  return out;
+}

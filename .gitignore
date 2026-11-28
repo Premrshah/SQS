@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+
+# Secrets
+.dev.vars
+.env
+
+# Local working copy of the real directory data. It must never be committed.
+private/

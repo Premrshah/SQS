@@ -1,0 +1,47 @@
+{
+  "name": "sqs-catalog",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+
+  // The one public address. The domain has to be on the same Cloudflare account, and
+  // https://sqs.alvinhua.ng/auth/callback has to be in the Discord app's redirects.
+  // The workers.dev and preview addresses are off so there is no second way in.
+  "routes": [{ "pattern": "sqs.alvinhua.ng", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Without this, `npm run dev` would tell the Worker it is running on the public address above,
+  // and local sign-in would send Discord the wrong redirect.
+  "dev": { "host": "localhost:8787", "port": 8787 },
+
+  // Every request goes through worker.js first, so nothing in public/ is reachable without signing in.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none"
+  },
+
+  // The private directory data. Create it once with: npx wrangler kv namespace create DIRECTORY
+  "kv_namespaces": [
+    { "binding": "DIRECTORY", "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID" }
+  ],
+
+  // Anti-scraping: each signed-in member can load the directory at most 20 times a minute.
+  "ratelimits": [
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }
+  ],
+
+  // Keeps the Worker's log lines (sign-in redirect address, rate limit hits) viewable in Cloudflare.
+  "observability": { "enabled": true },
+
+  // Only members of this Discord server who also hold this role get in.
+  // DISCORD_ROLE_ID is optional: remove it to let in every member of the server.
+  "vars": {
+    "DISCORD_GUILD_ID": "1559963543581753444",
+    "DISCORD_ROLE_ID": "1562547362524831805" // Sidequester
+  }
+
+  // Secrets (never committed): DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, SESSION_SECRET.
+  // Locally they live in .dev.vars; in production set each with: npx wrangler secret put NAME
+}

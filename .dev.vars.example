@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development (npm run dev). Never commit the copy.
+# Both Discord values come from https://discord.com/developers/applications -> your app -> OAuth2.
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+# Any random string of 32+ characters, for example: openssl rand -hex 32
+SESSION_SECRET=

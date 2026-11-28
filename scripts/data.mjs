@@ -1,0 +1,121 @@
+// Moves the directory between Workers KV (what the live site reads) and
+// private/directory.json (a local working copy that git ignores).
+//
+//   npm run data:pull    KV -> private/directory.json
+//   npm run data:push    private/directory.json -> KV, after checking it and backing up what was there
+//
+// Add "-- --local" to use the local store that `npm run dev` reads instead of production.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+
+const FILE = 'private/directory.json';
+const [command, ...flags] = process.argv.slice(2);
+const where = flags.includes('--local') ? '--local' : '--remote';
+
+function kv(...args) {
+  return execFileSync('npx', ['wrangler', 'kv', 'key', ...args, '--binding', 'DIRECTORY', where], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+// The stored directory as text, or null when nothing has been stored yet.
+function readStored() {
+  let text;
+  try {
+    text = kv('get', 'directory', '--text');
+  } catch (error) {
+    if (/not found/i.test(String(error.stderr) + String(error.stdout))) return null;
+    throw new Error('Could not read from KV:\n' + (error.stderr || error.message));
+  }
+  try {
+    JSON.parse(text);
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+function problemsIn(directory) {
+  if (!directory || !Array.isArray(directory.students)) return ['"students" must be a list'];
+  const problems = [];
+  const channelUrl = directory.source && directory.source.channelUrl;
+  if (channelUrl && !/^https:\/\/discord\.com\/channels\/\d+\/\d+\/?$/.test(channelUrl)) {
+    problems.push('"source.channelUrl" must look like https://discord.com/channels/<server id>/<channel id>');
+  }
+  const seen = new Set();
+  const everyId = new Set(directory.students.map((student) => student && student.id));
+  directory.students.forEach((student, index) => {
+    const who = `students[${index}]${student && student.name ? ` (${student.name})` : ''}`;
+    if (!student || typeof student !== 'object') return problems.push(`${who}: not an object`);
+    for (const field of ['id', 'name', 'intro']) {
+      if (typeof student[field] !== 'string' || !student[field].trim()) problems.push(`${who}: "${field}" is missing`);
+    }
+    if (seen.has(student.id)) problems.push(`${who}: id "${student.id}" appears twice`);
+    seen.add(student.id);
+    if (student.age != null && !(Number.isInteger(student.age) && student.age > 0 && student.age < 120)) {
+      problems.push(`${who}: "age" must be a whole number or null`);
+    }
+    if (!Array.isArray(student.subjects) || student.subjects.some((subject) => typeof subject !== 'string')) {
+      problems.push(`${who}: "subjects" must be a list of strings`);
+    }
+    for (const link of student.links || []) {
+      if (!link || !/^https?:\/\//i.test(link.url || '')) problems.push(`${who}: every link needs an http(s) "url"`);
+    }
+    for (const item of student.contact || []) {
+      if (!item || typeof item.value !== 'string' || !item.value) problems.push(`${who}: every contact needs a "value"`);
+    }
+    for (const match of student.matches || []) {
+      if (!match || !everyId.has(match.id) || match.id === student.id) {
+        problems.push(`${who}: every match needs the "id" of another person in the list`);
+      } else if (typeof match.why !== 'string' || !match.why.trim() || match.why.length > 220) {
+        problems.push(`${who}: the match with ${match.id} needs a "why" of at most 220 characters`);
+      }
+    }
+    const ids = student.messageIds;
+    if (ids != null && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string' && /^\d+$/.test(id)))) {
+      problems.push(`${who}: "messageIds" must be a list of Discord message ids, as strings`);
+    }
+  });
+  return problems;
+}
+
+if (command === 'pull') {
+  const stored = readStored();
+  if (!stored) {
+    console.log('Nothing is stored yet, so there is nothing to pull. The site is showing public/demo.json.');
+    process.exit(0);
+  }
+  mkdirSync('private', { recursive: true });
+  writeFileSync(FILE, JSON.stringify(JSON.parse(stored), null, 2) + '\n');
+  console.log(`Pulled ${JSON.parse(stored).students.length} students into ${FILE}`);
+} else if (command === 'push') {
+  let directory;
+  try {
+    directory = JSON.parse(readFileSync(FILE, 'utf8'));
+  } catch (error) {
+    console.error(`Could not read ${FILE}: ${error.message}`);
+    process.exit(1);
+  }
+  const problems = problemsIn(directory);
+  if (problems.length) {
+    console.error(`Not pushed. Fix these in ${FILE} first:\n- ` + problems.join('\n- '));
+    process.exit(1);
+  }
+
+  const previous = readStored();
+  if (previous && JSON.stringify(JSON.parse(previous)) !== JSON.stringify(directory)) {
+    const backupKey = 'backup:' + new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+    const backupFile = 'private/.previous.json';
+    writeFileSync(backupFile, previous);
+    kv('put', backupKey, '--path', backupFile);
+    rmSync(backupFile);
+    console.log(`Kept the previous version as "${backupKey}"`);
+  }
+  kv('put', 'directory', '--path', FILE);
+  console.log(`Pushed ${directory.students.length} students (${where.slice(2)})`);
+} else {
+  console.error('Usage: node scripts/data.mjs <pull|push> [--local]');
+  process.exit(1);
+}
