@@ -409,7 +409,10 @@
       mine.append(toggle);
       if (!editing) return;
 
-      mine.append(el('p', 'mine-note', 'What you add here is shown to other members with your entry. You can remove it at any time.'));
+      var room = person.linkRoom || 0;
+      mine.append(el('p', 'mine-note', 'What you add here is shown to other members with your entry, and you can remove it at any time. '
+        + 'Links from your introduction stay as they are. An entry can have up to 6 links: '
+        + (room ? 'yours has room for ' + room + ' more.' : 'yours is full, so only contact details can be added.')));
 
       function save(next) {
         mine.querySelectorAll('button, input, select').forEach(function (control) { control.disabled = true; });
@@ -423,6 +426,7 @@
             }
             person.added = reply.added;
             person.links = reply.links;
+            person.linkRoom = reply.linkRoom;
             person.hasContact = reply.hasContact;
             // Contact details shown for this entry may be out of date now; fetch them again if they were showing.
             var wasShowing = details.has(person.key);
@@ -463,7 +467,7 @@
       var form = el('form');
       var kind = el('select');
       kind.setAttribute('aria-label', 'What to add');
-      ['Link'].concat(CONTACT_KINDS).forEach(function (name) {
+      (room ? ['Link'] : []).concat(CONTACT_KINDS).forEach(function (name) {
         var option = el('option', '', name);
         option.value = name;
         kind.append(option);

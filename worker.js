@@ -4,7 +4,7 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { cleanAdditions, detailView, listView, ownEntryId, ownSummary, versionOf } from './public-view.js';
+import { cleanAdditions, detailView, listView, ownEntryId, ownIntroLinks, ownSummary, versionOf } from './public-view.js';
 
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
@@ -229,7 +229,8 @@ async function saveMine(request, env) {
   } catch {
     return json({ error: 'unreadable', message: 'That could not be read.' }, 400);
   }
-  const checked = cleanAdditions(body);
+  // The links from their introduction are not theirs to change here; they only limit how many can be added.
+  const checked = cleanAdditions(body, ownIntroLinks(doc, viewer));
   if (checked.error) return json({ error: 'not_accepted', message: checked.error }, 400);
 
   const db = await additionsTable(env);

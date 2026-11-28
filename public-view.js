@@ -84,7 +84,9 @@ export function ownEntryId(doc, viewer) {
 
 // ---------- links and contact details members add themselves ----------
 
-export const MAX_ADDED_LINKS = 8;
+// An entry shows at most this many links in all. The links from someone's introduction come first
+// and a member cannot remove them here; what they add themselves fills whatever room is left.
+export const MAX_LINKS = 6;
 export const MAX_ADDED_CONTACT = 5;
 export const CONTACT_KINDS = ['Email', 'Instagram', 'X', 'Telegram', 'Phone', 'Other'];
 
@@ -101,15 +103,26 @@ export function labelFor(url) {
   const known = SITES.find(([pattern]) => pattern.test(host));
   return known ? known[1] : host.replace(/^www\./, '');
 }
+function isProfileOrSite(url) {
+  try {
+    const at = new URL(url);
+    return SITES.some(([pattern]) => pattern.test(at.hostname.toLowerCase())) || at.pathname.replace(/\/+$/, '') === '';
+  } catch {
+    return false;
+  }
+}
 const linkKey = (url) => String(url).replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '').toLowerCase();
 
 // Checks what a member sent (or what was stored) and returns it in a known-good shape:
 // { value: { links: [{ label, url }], contact: [{ label, value }] } }, or { error } saying why not.
-export function cleanAdditions(input) {
+// introLinks: the links the member's entry already has from their introduction.
+// stored: the input is what was saved earlier, not what a member just sent. More links than there
+// is room for (the introduction may have gained some since) are then left out, not refused.
+export function cleanAdditions(input, introLinks = [], { stored = false } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'Nothing to save.' };
   const rawLinks = Array.isArray(input.links) ? input.links : [];
   const rawContact = Array.isArray(input.contact) ? input.contact : [];
-  if (rawLinks.length > MAX_ADDED_LINKS) return { error: `You can add up to ${MAX_ADDED_LINKS} links.` };
+  if (!stored && rawLinks.length > MAX_LINKS) return { error: `An entry can have up to ${MAX_LINKS} links.` };
   if (rawContact.length > MAX_ADDED_CONTACT) return { error: `You can add up to ${MAX_ADDED_CONTACT} contact details.` };
 
   const links = [];
@@ -123,7 +136,16 @@ export function cleanAdditions(input) {
       return { error: 'Links have to be ordinary web addresses, like https://example.com/you.' };
     }
     const href = url.toString();
-    if (!links.some((link) => linkKey(link.url) === linkKey(href))) links.push({ label: labelFor(href), url: href });
+    // A link the introduction already has is not an addition, and neither is the same link twice.
+    const known = [...introLinks, ...links].some((link) => linkKey(link.url) === linkKey(href));
+    if (!known) links.push({ label: labelFor(href), url: href });
+  }
+  const room = Math.max(0, MAX_LINKS - introLinks.length);
+  if (links.length > room && stored) links.length = room;
+  if (links.length > room) {
+    return { error: room
+      ? `An entry can have up to ${MAX_LINKS} links in all, counting the ones from your introduction. You have room for ${room}.`
+      : `Your introduction already gives your entry ${introLinks.length} links, and ${MAX_LINKS} is the most an entry can have.` };
   }
 
   const contact = [];
@@ -139,9 +161,11 @@ export function cleanAdditions(input) {
 }
 
 const NOTHING_ADDED = { links: [], contact: [] };
-// What someone added, read defensively: anything stored that no longer passes the checks is dropped.
-const addedBy = (extra) => (extra && cleanAdditions(extra).value) || NOTHING_ADDED;
-const mergeLinks = (own, added) => [...own, ...added.filter((link) => !own.some((other) => linkKey(other.url) === linkKey(link.url)))];
+// What someone added, read defensively: anything stored that no longer passes the checks is
+// dropped, and only as many of their links as the entry has room for are kept.
+const addedBy = (extra, introLinks) => (extra && cleanAdditions(extra, introLinks, { stored: true }).value) || NOTHING_ADDED;
+// The introduction's links come first and are all kept; what was added follows.
+const mergeLinks = (own, added) => [...own, ...added];
 const mergeContact = (own, added) => [...own, ...added.filter((item) => !own.some((other) => other.value.toLowerCase() === item.value.toLowerCase()))];
 
 // A label the person who runs the catalog gives an entry, such as "Academy Staff". It is not a
@@ -153,10 +177,22 @@ const contactOf = (student) =>
     .filter((item) => item && item.value)
     .map((item) => ({ label: item.label ? String(item.label) : '', value: String(item.value) }));
 
-const linksOf = (student) =>
-  (student.links || [])
+// The links from someone's introduction, at most MAX_LINKS of them. When an introduction has more,
+// the ones that say who the person is are kept before the rest: profiles on the well-known sites
+// (GitHub, X, Instagram, LinkedIn and so on) and the front page of a site, which is usually their
+// own. Pages inside a site (one project, paper or listing) go first. Order of writing is kept.
+const linksOf = (student) => {
+  const links = (student.links || [])
     .filter((link) => link && isHttp(link.url))
     .map((link) => ({ label: String(link.label || 'Link'), url: String(link.url) }));
+  if (links.length <= MAX_LINKS) return links;
+  const keep = new Set(links
+    .map((link, index) => ({ index, rest: isProfileOrSite(link.url) ? 0 : 1 }))
+    .sort((a, b) => a.rest - b.rest || a.index - b.index)
+    .slice(0, MAX_LINKS)
+    .map((entry) => entry.index));
+  return links.filter((_, index) => keep.has(index));
+};
 
 // One page of the list: who matches the search, in the order asked for, as summaries.
 // query: { q, subject, sort: 'you' | 'new' | 'az', page }
@@ -220,7 +256,7 @@ export function listView(doc, viewer, query = {}) {
     build(additions = new Map()) {
       return {
         ...around,
-        entries: slice.map((index) => summary(kept[index], index, channelUrl, terms, index === mine, addedBy(additions.get(kept[index].id)))),
+        entries: slice.map((index) => summary(kept[index], index, channelUrl, terms, index === mine, addedBy(additions.get(kept[index].id), linksOf(kept[index])))),
       };
     },
   };
@@ -250,8 +286,9 @@ function summary(student, index, channelUrl, terms, isViewer, added) {
     introUrl: channelUrl && /^\d+$/.test(firstMessage) ? `${channelUrl}/${firstMessage}` : null,
     hasContact: contactOf(student).length + added.contact.length > 0,
     ...(badge ? { badge } : {}),
-    // Only on the viewer's own entry: what they added themselves, so they can change it.
-    ...(isViewer ? { you: true, added } : {}),
+    // Only on the viewer's own entry: what they added themselves, so they can change it, and how
+    // many more links there is room for.
+    ...(isViewer ? { you: true, added, linkRoom: Math.max(0, MAX_LINKS - links.length) } : {}),
   };
 }
 
@@ -272,10 +309,19 @@ export function detailView(doc, viewer, key) {
 export function ownSummary(doc, viewer, extra) {
   const { kept, mine, standIn } = prepare(doc, viewer);
   if (mine === -1 || standIn) return null;
-  const added = addedBy(extra);
+  const added = addedBy(extra, linksOf(kept[mine]));
+  const links = mergeLinks(linksOf(kept[mine]), added.links);
   return {
     added,
-    links: mergeLinks(linksOf(kept[mine]), added.links),
+    links,
+    linkRoom: Math.max(0, MAX_LINKS - links.length),
     hasContact: contactOf(kept[mine]).length + added.contact.length > 0,
   };
+}
+
+// The links the viewer's own entry has from their introduction. These are fixed: saving additions
+// can neither remove nor replace them.
+export function ownIntroLinks(doc, viewer) {
+  const { kept, mine, standIn } = prepare(doc, viewer);
+  return mine !== -1 && !standIn ? linksOf(kept[mine]) : [];
 }

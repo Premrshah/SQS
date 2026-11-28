@@ -704,7 +704,7 @@ test('what a member tries to add is checked before it is kept', async (t) => {
     'a data address': { links: ['data:text/html,hi'] },
     'an address with a password in it': { links: ['https://user:pass@example.com'] },
     'a word that is not an address': { links: ['hello'] },
-    'too many links': { links: Array.from({ length: 9 }, (_, i) => `example.com/${i}`) },
+    'too many links': { links: Array.from({ length: 7 }, (_, i) => `example.com/${i}`) },
     'too many contact details': { contact: Array.from({ length: 6 }, (_, i) => ({ label: 'Other', value: 'v' + i })) },
     'a contact kind that does not exist': { contact: [{ label: '<b>Admin</b>', value: 'x' }] },
     'an email that is not one': { contact: [{ label: 'Email', value: 'not an email' }] },
@@ -725,6 +725,87 @@ test('what a member tries to add is checked before it is kept', async (t) => {
   const row = env.DB.rows.get('42');
   assert.deepEqual(JSON.parse(row.links), [{ label: 'example.com', url: 'https://example.com/Me' }]);
   assert.doesNotMatch(JSON.parse(row.contact)[0].value, /\n/);
+});
+
+test('an entry has at most six links, and the ones from the introduction cannot be removed', async (t) => {
+  fakeDiscord(t);
+  const intro = (n) => Array.from({ length: n }, (_, i) => ({ label: 'Site', url: `https://intro.example/${i}` }));
+  const withIntroLinks = (n) => withDb({ DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'x', links: intro(n) }] }) } });
+  const own = async (env, cookies) => (await (await get(env, '/api/directory', cookies)).json()).entries[0];
+
+  // Four links from the introduction leave room for two.
+  const env = withIntroLinks(4);
+  const { cookies } = await signIn(env, 'member');
+  assert.equal((await own(env, cookies)).linkRoom, 2);
+  const tooMany = await post(env, '/api/me', { links: ['a.example', 'b.example', 'c.example'] }, cookies);
+  assert.equal(tooMany.status, 400);
+  assert.match((await tooMany.json()).message, /up to 6 links in all.*room for 2/);
+  assert.equal(env.DB.rows.size, 0);
+
+  const two = await post(env, '/api/me', { links: ['a.example', 'b.example'] }, cookies);
+  assert.equal(two.status, 200);
+  assert.equal((await two.json()).linkRoom, 0);
+  let entry = await own(env, cookies);
+  assert.equal(entry.links.length, 6);
+  assert.deepEqual(entry.links.slice(0, 4).map((link) => link.url), intro(4).map((link) => link.url));
+
+  // Sending a link the introduction already has uses up no room and is not kept as an addition.
+  await post(env, '/api/me', { links: ['a.example', 'https://INTRO.example/0/', 'b.example'] }, cookies);
+  assert.deepEqual(JSON.parse(env.DB.rows.get('42').links).map((link) => link.url), ['https://a.example/', 'https://b.example/']);
+
+  // Nothing a member can send removes or replaces a link from their introduction.
+  for (const body of [{ links: [] }, { links: [], contact: [] }, { links: ['z.example'], remove: ['https://intro.example/0'] }, { links: [{ url: 'https://intro.example/0', remove: true }] }]) {
+    await post(env, '/api/me', body, cookies);
+    entry = await own(env, cookies);
+    assert.deepEqual(entry.links.slice(0, 4).map((link) => link.url), intro(4).map((link) => link.url), JSON.stringify(body));
+  }
+
+  // Additions saved before the introduction gained links: only as many as there is room for are
+  // shown, the introduction's links are all still there, and the member can save again.
+  const grown = withIntroLinks(5);
+  const later = await signIn(grown, 'member');
+  grown.DB.rows.set('42', { member_id: '42', links: JSON.stringify([{ label: 'a', url: 'https://a.example/' }, { label: 'b', url: 'https://b.example/' }, { label: 'c', url: 'https://c.example/' }]), contact: JSON.stringify([{ label: 'Email', value: 'maya@example.com' }]) });
+  entry = await own(grown, later.cookies);
+  assert.deepEqual(entry.links.map((link) => link.url), [...intro(5).map((link) => link.url), 'https://a.example/']);
+  assert.deepEqual([entry.added.links.length, entry.linkRoom, entry.hasContact], [1, 0, true]);
+  const resaved = await post(grown, '/api/me', { links: entry.added.links.map((link) => link.url), contact: [...entry.added.contact, { label: 'Telegram', value: '@maya' }] }, later.cookies);
+  assert.equal(resaved.status, 200);
+
+  // An introduction that already fills the entry leaves no room for more links.
+  const full = withIntroLinks(6);
+  const session = await signIn(full, 'member');
+  const refused = await post(full, '/api/me', { links: ['a.example'] }, session.cookies);
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json()).message, /already gives your entry/);
+  const mine = await own(full, session.cookies);
+  assert.deepEqual([mine.links.length, mine.linkRoom], [6, 0]);
+  // Contact details can still be added.
+  assert.equal((await post(full, '/api/me', { contact: [{ label: 'Email', value: 'maya@example.com' }] }, session.cookies)).status, 200);
+});
+
+test('an introduction with more than six links keeps profiles and sites before single pages', async (t) => {
+  fakeDiscord(t);
+  const links = [
+    'https://blog.example/posts/first', 'https://github.com/maya', 'https://shop.example/item/9', 'https://maya.example/',
+    'https://paper.example/abs/1', 'https://x.com/maya', 'https://instagram.com/maya', 'https://docs.example/guide', 'https://club.example',
+  ].map((url) => ({ label: 'Site', url }));
+  const env = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'x', links }] }) } });
+  const { cookies } = await signIn(env, 'member');
+  const entry = (await (await get(env, '/api/directory', cookies)).json()).entries[0];
+  // Five profiles and front pages, then the first single page, in the order they were written.
+  assert.deepEqual(entry.links.map((link) => link.url), [
+    'https://blog.example/posts/first', 'https://github.com/maya', 'https://maya.example/',
+    'https://x.com/maya', 'https://instagram.com/maya', 'https://club.example',
+  ]);
+  assert.equal(entry.linkRoom, 0);
+  assert.equal((await post(env, '/api/me', { links: ['a.example'] }, cookies)).status, 400);
+
+  // Seven that are all profiles or sites: the first six written.
+  const many = Array.from({ length: 7 }, (_, i) => ({ label: 'Site', url: `https://site${i}.example/` }));
+  const other = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'x', links: many }] }) } });
+  const second = await signIn(other, 'member');
+  const shown = (await (await get(other, '/api/directory', second.cookies)).json()).entries[0].links;
+  assert.deepEqual(shown.map((link) => link.url), many.slice(0, 6).map((link) => link.url));
 });
 
 test('saving is refused for anyone who is not a signed-in member using the page', async (t) => {
