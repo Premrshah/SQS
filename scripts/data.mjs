@@ -72,6 +72,9 @@ function problemsIn(directory) {
         break;
       }
     }
+    if (student.badge != null && (typeof student.badge !== 'string' || !student.badge.trim() || student.badge.length > 40)) {
+      problems.push(`${who}: "badge" must be a short label of at most 40 characters`);
+    }
     const ids = student.messageIds;
     if (ids != null && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string' && /^\d+$/.test(id)))) {
       problems.push(`${who}: "messageIds" must be a list of Discord message ids, as strings`);

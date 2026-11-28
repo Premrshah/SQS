@@ -99,8 +99,10 @@
   .more { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   .links { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 14px; font-size: 15px; overflow-wrap: anywhere; }
 
-  /* Your own entry leads the register. */
-  .you { display: inline-block; margin-bottom: 6px; padding: 1px 6px; background: var(--mark); color: var(--on-mark); font-size: 13px; font-weight: 700; }
+  /* Your own entry leads the register. A badge is a label given to an entry, such as staff. */
+  .you, .badge { display: inline-block; margin: 0 6px 6px 0; padding: 1px 6px; font-size: 13px; font-weight: 700; }
+  .you { background: var(--mark); color: var(--on-mark); }
+  .badge { background: var(--ink); color: var(--paper); }
 
   #empty, #pager { margin: 0; }
   #empty button, .links button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
@@ -298,6 +300,7 @@
     // Left: the record.
     var side = el('div', 'side');
     if (person.you) side.append(el('span', 'you', 'You'));
+    if (person.badge) side.append(el('span', 'badge', person.badge));
     var name = el('h2');
     name.append(highlight(person.name, terms));
     side.append(name);

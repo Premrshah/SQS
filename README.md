@@ -126,7 +126,9 @@ sends the pair's subject tags and intro text to TypeSafe AI and nothing else. Ea
 once, so a first run on N people makes N×(N−1)/2 requests and later runs only cover new or edited
 entries. Without it the site works the same, just without the "For you" order.
 
-`private/` is git-ignored. The live site picks up a push on the next page load. Add `-- --local` to either
+`private/` is git-ignored. The live site picks up a push on the next page load. An entry can carry an
+optional `"badge"`, a short label such as `"Academy Staff"` that is shown next to the name and can be
+searched for. It is not a subject and is never sent for matching. Add `-- --local` to either
 command to work against the local store that `npm run dev` reads.
 
 ## Tests

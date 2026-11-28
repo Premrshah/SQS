@@ -240,6 +240,26 @@ test('a full intro and contact details are fetched one person at a time', async 
   }
 });
 
+test('an entry can carry a label such as Academy Staff, which is shown and searchable', async (t) => {
+  fakeDiscord(t);
+  const doc = { students: [
+    { id: '1', name: 'Organizer', intro: 'x', subjects: ['Education'], badge: 'Academy Staff', posted: '2026-01-02' },
+    { id: '2', name: 'Member', intro: 'I asked the staff a question', subjects: ['Education'], posted: '2026-01-01' },
+    { id: '3', name: 'Odd', intro: 'x', badge: 42, posted: '2025-12-31' },
+  ] };
+  const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify(doc) } });
+  const { cookies } = await signIn(env, 'member');
+  const load = async (query = '') => (await get(env, '/api/directory' + query, cookies)).json();
+
+  const all = await load();
+  assert.deepEqual(all.entries.map((person) => [person.name, person.badge]), [['Organizer', 'Academy Staff'], ['Member', undefined], ['Odd', undefined]]);
+  // Searching for the label finds the people who carry it, and still finds ordinary uses of the word.
+  assert.deepEqual((await load('?q=academy%20staff')).entries.map((person) => person.name), ['Organizer']);
+  assert.deepEqual((await load('?q=staff')).entries.map((person) => person.name), ['Organizer', 'Member']);
+  // It is a label, not a subject: it never shows up in the subject index.
+  assert.deepEqual(all.subjects, [['Education', 2]]);
+});
+
 test('a search written into the address is ignored: it has to come from the page', async (t) => {
   fakeDiscord(t);
   const env = makeEnv();

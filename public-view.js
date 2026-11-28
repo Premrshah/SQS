@@ -73,6 +73,10 @@ function prepare(doc, viewer) {
   return { doc, kept, mine, channelUrl };
 }
 
+// A label the person who runs the catalog gives an entry, such as "Academy Staff". It is not a
+// subject: it is never sent for matching, only shown and searchable.
+const badgeOf = (student) => (typeof student.badge === 'string' ? student.badge.trim().slice(0, 40) : '');
+
 const contactOf = (student) =>
   (student.contact || [])
     .filter((item) => item && item.value)
@@ -111,7 +115,7 @@ export function listView(doc, viewer, query = {}) {
     if (terms.length) {
       // Contact details are deliberately left out: searching must not reveal who has which address.
       const everything = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
-        student.intro, linksOf(student).map((link) => link.label).join(' ')].join(' '));
+        student.intro, linksOf(student).map((link) => link.label).join(' '), badgeOf(student)].join(' '));
       if (!terms.every((term) => everything.includes(term))) return;
     }
     found.push(index);
@@ -146,8 +150,9 @@ function summary(student, index, channelUrl, terms, isViewer) {
   const shown = cut ? cut.text : intro;
   const links = linksOf(student);
   const firstMessage = String((student.messageIds || [])[0] || '');
+  const badge = badgeOf(student);
   const visible = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
-    shown, links.map((link) => link.label).join(' ')].join(' '));
+    shown, links.map((link) => link.label).join(' '), badge].join(' '));
   return {
     key: index,
     name: String(student.name || ''),
@@ -162,6 +167,7 @@ function summary(student, index, channelUrl, terms, isViewer) {
     links,
     introUrl: channelUrl && /^\d+$/.test(firstMessage) ? `${channelUrl}/${firstMessage}` : null,
     hasContact: contactOf(student).length > 0,
+    ...(badge ? { badge } : {}),
     ...(isViewer ? { you: true } : {}),
   };
 }
