@@ -236,7 +236,7 @@ test('the list goes out as summaries, trimmed to what the page shows', async (t)
 
   // People who opted out, by id or by handle, are removed on the server.
   assert.doesNotMatch(text, /Opted Out|Also Out|should never leave/);
-  // No sync bookkeeping, opt-out list, Discord ids, dates or rankings.
+  // No sync bookkeeping, opt-out list, dates or rankings, and no Discord id outside a profile address.
   assert.doesNotMatch(text, /optOut|lastMessageId|posted|2026-|"id"|messageIds|matches/);
   // Contact details are not in the list at all, only whether someone has any.
   assert.doesNotMatch(text, /older@example\.com/);
@@ -256,10 +256,29 @@ test('the list goes out as summaries, trimmed to what the page shows', async (t)
     hit: false,
     links: [{ label: 'GitHub', url: 'https://example.com/a' }],
     introUrl: 'https://discord.com/channels/111/222/501',
+    profileUrl: 'https://discord.com/users/1',
     hasContact: true,
   });
   assert.equal(data.entries[0].introUrl, null);
+  assert.equal(data.entries[0].profileUrl, 'https://discord.com/users/2');
   assert.equal(data.entries[0].hasContact, false);
+});
+
+test('an entry links to the person\'s Discord profile, except your own and ones filed without an id', async (t) => {
+  fakeDiscord(t);
+  const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify({ students: [
+    { id: '42', name: 'Maya', discord: 'maya', intro: 'x', posted: '2026-11-03' },
+    { id: '314159265358979323', name: 'Kenji', discord: 'kenji', intro: 'x', posted: '2026-11-02' },
+    { id: 'u:nohandle', name: 'Lukas', discord: 'lukas', intro: 'x', posted: '2026-11-01' },
+  ] }) } });
+  const { cookies } = await signIn(env, 'member'); // Discord id 42
+  const text = await (await get(env, '/api/directory?sort=new', cookies)).text();
+  const entries = JSON.parse(text).entries;
+  assert.deepEqual(entries.map((person) => [person.name, person.profileUrl]), [
+    ['Maya', null], ['Kenji', 'https://discord.com/users/314159265358979323'], ['Lukas', null],
+  ]);
+  // The viewer's own id is nowhere in what they are sent.
+  assert.doesNotMatch(text, /"42"|users\/42/);
 });
 
 test('a full intro and contact details are fetched one person at a time', async (t) => {

@@ -36,7 +36,7 @@ Sign-in asks Discord for a single permission (`guilds.members.read`), uses it on
 the server in `DISCORD_GUILD_ID` (and the role in `DISCORD_ROLE_ID`, when set), then discards the Discord
 token. The visitor gets a signed cookie that lasts 24 hours, after which the check runs again, so someone
 who leaves or loses the role keeps access for at most a day. The cookie also carries their Discord id,
-which is how the server knows which entry is theirs; ids are never sent to the page. The id decides whose
+which is how the server knows which entry is theirs. The id decides whose
 entry is whose even after a rename: a handle only identifies entries that were filed without an id.
 
 ## Against scraping
@@ -52,8 +52,9 @@ entry is whose even after a rename: a handle only identifies entries that were f
   429 and logs the Discord account, which is the only thing ever logged about a visitor. Cloudflare's
   own per-request logs are switched off.
 - What someone searches for, and whose entry they open, travels in a request header, never in an address.
-- What is sent is trimmed to what the page shows: no Discord ids, dates, opt-out list or sync
-  bookkeeping, nobody who opted out, and nobody else's ranking.
+- What is sent is trimmed to what the page shows: no dates, opt-out list or sync bookkeeping, nobody
+  who opted out, and nobody else's ranking. A Discord id goes out only as the address of that
+  person's Discord profile, behind the "Add friend on Discord" link on their entry.
 
 This raises the effort and leaves a trail. It cannot stop a signed-in member from copying what they
 are allowed to read.

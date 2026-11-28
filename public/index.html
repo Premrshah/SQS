@@ -536,6 +536,11 @@
         jump.title = 'Open their intro message in Discord';
         links.append(jump);
       }
+      if (/^https:\/\/discord\.com\/users\/\d+$/.test(person.profileUrl || '')) {
+        var friend = outsideLink('Add friend on Discord', person.profileUrl);
+        friend.title = 'Open their Discord profile, where you can add them as a friend';
+        links.append(friend);
+      }
       if (detail) {
         detail.contact.forEach(function (item) {
           var node;

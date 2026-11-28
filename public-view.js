@@ -1,6 +1,7 @@
 // Everything about the directory that is allowed to leave the server is produced here:
 // a page of summaries for the list, and one person's full intro and contact details on request.
-// Discord ids, dates, the opt-out list, sync bookkeeping and other people's rankings never go out.
+// Dates, the opt-out list, sync bookkeeping and other people's rankings never go out. A Discord id
+// goes out in one place only: the address of that person's Discord profile, for adding them there.
 // It also checks and merges the links and contact details members add to their own entries.
 
 export const PAGE_SIZE = 20;
@@ -284,6 +285,8 @@ function summary(student, index, channelUrl, terms, isViewer, added) {
     hit: Boolean(cut) && terms.some((term) => !visible.includes(term)),
     links,
     introUrl: channelUrl && /^\d+$/.test(firstMessage) ? `${channelUrl}/${firstMessage}` : null,
+    // Their profile in Discord, which is where someone is added as a friend. Not on your own entry.
+    profileUrl: hasDiscordId(student) && !isViewer ? `https://discord.com/users/${student.id}` : null,
     hasContact: contactOf(student).length + added.contact.length > 0,
     ...(badge ? { badge } : {}),
     // Only on the viewer's own entry: what they added themselves, so they can change it, and how
