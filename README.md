@@ -106,6 +106,11 @@ command to work against the local store that `npm run dev` reads.
 
 ## Tests
 
+After cloning, run `git config --local core.hooksPath .githooks` to enable the pre-commit check.
+It checks staged files for local configuration, profile exports in `public/`, and changes to the
+fictional demo records. Rankings can change among the existing demo profiles. If you already use
+custom hooks, call `node scripts/check-publication.mjs` from your existing pre-commit hook.
+
 ```sh
 npm test
 ```
