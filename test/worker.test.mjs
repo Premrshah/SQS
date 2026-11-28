@@ -155,6 +155,18 @@ test('local aliases are sent to localhost, the one address registered with Disco
   assert.equal(target.searchParams.get('redirect_uri'), 'http://localhost:8787/auth/callback');
 });
 
+test('plain http is sent to https, except on a developer\'s own machine', async () => {
+  const env = makeEnv();
+  const insecure = await worker.fetch(new Request('http://catalog.test/auth/login?x=1'), env);
+  assert.equal(insecure.status, 308);
+  assert.equal(insecure.headers.get('Location'), 'https://catalog.test/auth/login?x=1');
+  assert.deepEqual(insecure.headers.getSetCookie(), []);
+
+  const local = await worker.fetch(new Request('http://localhost:8787/'), env);
+  assert.equal(local.status, 200);
+  assert.match((await get(env, '/')).headers.get('Strict-Transport-Security'), /max-age=31536000/);
+});
+
 test('a server member gets in and sees the directory', async (t) => {
   fakeDiscord(t);
   const env = makeEnv();

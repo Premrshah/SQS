@@ -40,6 +40,11 @@ async function route(request, env) {
     url.hostname = 'localhost';
     return redirect(url.toString());
   }
+  // Everywhere but a developer's own machine, the site is only served over https.
+  if (url.protocol === 'http:' && url.hostname !== 'localhost') {
+    url.protocol = 'https:';
+    return redirect(url.toString(), [], 308);
+  }
   switch (url.pathname) {
     case '/':
       return page(request, env, (await readSession(request, env)) ? '/index.html' : '/login.html');
@@ -277,10 +282,10 @@ function readCookie(request, name) {
   return null;
 }
 
-function redirect(location, cookies = []) {
+function redirect(location, cookies = [], status = 302) {
   const headers = new Headers({ Location: location });
   for (const value of cookies) headers.append('Set-Cookie', value);
-  return new Response(null, { status: 302, headers });
+  return new Response(null, { status, headers });
 }
 
 function randomToken() {
@@ -302,6 +307,8 @@ function withSecurityHeaders(response) {
   out.headers.set('X-Content-Type-Options', 'nosniff');
   out.headers.set('X-Frame-Options', 'DENY');
   out.headers.set('Referrer-Policy', 'no-referrer');
+  // Tells browsers to use https for this address from now on.
+  out.headers.set('Strict-Transport-Security', 'max-age=31536000');
   out.headers.set(
     'Content-Security-Policy',
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " +
