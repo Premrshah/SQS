@@ -345,7 +345,14 @@
         toggle.type = 'button';
         toggle.setAttribute('aria-expanded', String(full));
         toggle.addEventListener('click', function () {
-          if (full) { open.delete(person.key); paint('more'); return; }
+          if (full) {
+            open.delete(person.key);
+            paint('more');
+            // Closing from the end of a long intro would otherwise leave the reader somewhere
+            // further down the list. If this entry's start has scrolled away, bring it back.
+            if (li.getBoundingClientRect().top < 0) li.scrollIntoView({ block: 'start' });
+            return;
+          }
           need(person, toggle, function () { open.add(person.key); paint('more'); });
         });
         intro.append(' ', toggle);
@@ -377,8 +384,10 @@
       }
       links.hidden = !links.childNodes.length;
 
-      if (focus === 'more' && intro.querySelector('.more')) intro.querySelector('.more').focus();
-      if (focus === 'links' && links.querySelector('a[href^="mailto:"]')) links.querySelector('a[href^="mailto:"]').focus();
+      // Keyboard focus follows the control that was pressed, but the page must not scroll to it:
+      // after "Read more" that control sits at the end of the text, and the reader is at the start.
+      var next = focus === 'more' ? intro.querySelector('.more') : focus === 'links' ? links.querySelector('a[href^="mailto:"]') : null;
+      if (next) next.focus({ preventScroll: true });
     }
     paint();
     return li;
