@@ -4,11 +4,11 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { publicView } from './public-view.js';
+import { detailView, listView, versionOf } from './public-view.js';
 
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
-const SESSION_SECONDS = 7 * 24 * 60 * 60; // Membership is re-checked when this runs out.
+const SESSION_SECONDS = 24 * 60 * 60; // Membership and role are re-checked when this runs out.
 const DISCORD_API = 'https://discord.com/api/v10';
 const REQUIRED = ['DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET', 'DISCORD_GUILD_ID', 'SESSION_SECRET'];
 
@@ -45,6 +45,11 @@ async function route(request, env) {
       return page(request, env, (await readSession(request, env)) ? '/index.html' : '/login.html');
     case '/api/directory':
       return directory(request, env);
+    case '/api/entry':
+      return entry(request, env);
+    case '/privacy':
+      // Readable without signing in, so people can see it before they do.
+      return page(request, env, '/privacy.html');
     case '/auth/login':
       return login(url, env);
     case '/auth/callback':
@@ -69,33 +74,67 @@ async function page(request, env, path) {
   });
 }
 
-async function directory(request, env) {
+// Both data routes share the same three checks, in this order.
+async function allow(request, env, limiter, what) {
   const session = await readSession(request, env);
-  if (!session) return json({ error: 'sign_in_required' }, 401);
+  if (!session) return { refusal: json({ error: 'sign_in_required' }, 401) };
 
   // Only the catalog page's own request is answered: not the address typed into a browser,
   // not another site, and not a script that has not bothered to imitate the page.
   const fetchSite = request.headers.get('Sec-Fetch-Site');
   if (request.headers.get('X-Catalog-Page') !== '1' || (fetchSite && fetchSite !== 'same-origin')) {
-    return json({ error: 'page_only' }, 403);
+    return { refusal: json({ error: 'page_only' }, 403) };
   }
 
-  // Each member gets a small allowance of loads per minute. Going over it is the one thing
-  // logged about a visitor, so that a scraper can be traced to a Discord account.
-  if (env.RATE_LIMITER) {
-    const { success } = await env.RATE_LIMITER.limit({ key: 'directory:' + (session.id || 'unknown') });
+  // Each member gets an allowance per minute. Going over it is the one thing logged about a
+  // visitor, so that a scraper can be traced to a Discord account.
+  if (limiter) {
+    const { success } = await limiter.limit({ key: `${what}:${session.id || 'unknown'}` });
     if (!success) {
-      console.log(`Rate limit reached by Discord user ${session.id || 'unknown'}`);
-      return json({ error: 'slow_down' }, 429, { 'Retry-After': '60' });
+      console.log(`Rate limit reached by Discord user ${session.id || 'unknown'} (${what})`);
+      return { refusal: json({ error: 'slow_down' }, 429, { 'Retry-After': '60' }) };
     }
   }
+  // What is being asked for travels in a header, not in the address, so searches and the entries
+  // someone opens never show up in anything that records addresses.
+  const asked = new URLSearchParams(request.headers.get('X-Catalog-Query') || '');
+  return { viewer: { id: session.id, username: session.name }, asked };
+}
 
-  let stored = await env.DIRECTORY.get('directory');
-  if (!stored) {
-    // Nothing synced yet: fall back to the fictional demo entries.
-    stored = await (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
-  }
-  return json(publicView(JSON.parse(stored), { id: session.id, username: session.name }));
+async function storedDirectory(request, env) {
+  const stored = await env.DIRECTORY.get('directory');
+  if (stored) return stored;
+  // Nothing synced yet: fall back to the fictional demo entries.
+  return (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
+}
+
+// One page of summaries: who matches the search, in the order asked for.
+async function directory(request, env) {
+  const { refusal, viewer, asked } = await allow(request, env, env.RATE_LIMITER, 'list');
+  if (refusal) return refusal;
+
+  const text = await storedDirectory(request, env);
+  const view = listView(JSON.parse(text), viewer, {
+    q: asked.get('q'),
+    subject: asked.get('s'),
+    sort: asked.get('sort'),
+    page: asked.get('page'),
+  });
+  return json({ version: versionOf(text), ...view });
+}
+
+// One person's full intro and contact details, on request and counted separately.
+async function entry(request, env) {
+  const { refusal, viewer, asked } = await allow(request, env, env.DETAIL_LIMITER, 'detail');
+  if (refusal) return refusal;
+
+  const key = asked.get('key') || '';
+  if (!/^\d{1,6}$/.test(key)) return json({ error: 'not_found' }, 404);
+  const text = await storedDirectory(request, env);
+  // The page's list is out of date: it has to reload before a position means anything.
+  if (asked.get('v') !== versionOf(text)) return json({ error: 'stale' }, 409);
+  const detail = detailView(JSON.parse(text), viewer, Number(key));
+  return detail ? json(detail) : json({ error: 'not_found' }, 404);
 }
 
 function json(data, status = 200, headers = {}) {

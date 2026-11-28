@@ -8,7 +8,8 @@
     "test": "node --test",
     "data:pull": "node scripts/data.mjs pull",
     "data:push": "node scripts/data.mjs push",
-    "data:mesh": "node scripts/mesh.mjs"
+    "data:mesh": "node scripts/mesh.mjs",
+    "data:forget": "node scripts/forget.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.169.0"

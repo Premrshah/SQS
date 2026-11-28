@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Privacy · SQS Catalog</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23ffe500'/%3E%3Ctext x='32' y='32' dy='.36em' text-anchor='middle' font-family='Helvetica Neue,Helvetica,Arial,sans-serif' font-size='30' font-weight='700' letter-spacing='-1.5' fill='%230c0c0b'%3ESC%3C/text%3E%3C/svg%3E">
+<style>
+  /* Same register as the catalog: the question on the left, the answer on the right. */
+  :root {
+    --paper: #ffffff;
+    --ink: #0c0c0b;
+    --quiet: #6e6a5e;
+    --mark: #ffe500;
+    --on-mark: #0c0c0b;
+    --sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #111110; --ink: #f2f0ea; --quiet: #9d988b; color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { --paper: #111110; --ink: #f2f0ea; --quiet: #9d988b; color-scheme: dark; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 17px/1.55 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 980px; margin: 0 auto; padding: 56px 24px 96px; }
+  .row { display: grid; grid-template-columns: minmax(170px, 26%) minmax(0, 1fr); column-gap: 40px; }
+  a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  @media (hover: hover) { a:hover { background: var(--mark); color: var(--on-mark); } }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+  .top { padding-bottom: 36px; }
+  h1 { margin: 0; font-size: clamp(38px, 5.6vw, 54px); font-weight: 700; line-height: 0.95; letter-spacing: -0.045em; }
+  .top p { max-width: 66ch; margin: 0 0 8px; }
+  .quiet { font-size: 14px; color: var(--quiet); }
+
+  section { border-top: 2px solid var(--ink); padding: 16px 0 40px; }
+  section:first-of-type { border-top-width: 5px; }
+  h2 { margin: 0 0 12px; font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.025em; }
+  h3 { margin: 22px 0 6px; font-size: 17px; font-weight: 700; }
+  .main > :first-child { margin-top: 2px; }
+  .main p, .main ul { max-width: 66ch; margin: 0 0 12px; }
+  .main ul { padding-left: 1.1em; }
+  .main li { margin-bottom: 6px; }
+  .main > :last-child { margin-bottom: 0; }
+  .email { background: var(--mark); color: var(--on-mark); padding: 0 4px; font-weight: 700; }
+
+  @media (max-width: 599px) {
+    .page { padding: 32px 18px 72px; }
+    .row { display: block; }
+    .top { padding-bottom: 28px; }
+    h1 { font-size: 44px; margin-bottom: 18px; }
+    section { padding-bottom: 28px; }
+  }
+</style>
+<script>
+  // Apply a remembered light or dark choice before anything is drawn.
+  try {
+    var savedTheme = localStorage.getItem('sqs-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div class="page">
+  <header class="top row">
+    <div class="side">
+      <h1>Privacy</h1>
+    </div>
+    <div class="main">
+      <p>What SQS Catalog knows about you, who can see it, and how to have it removed.</p>
+      <p class="quiet">Last updated 28 November 2026 · <a href="/">Back to SQS Catalog</a></p>
+    </div>
+  </header>
+
+  <section class="row">
+    <div class="side"><h2>In short</h2></div>
+    <div class="main">
+      <ul>
+        <li>SQS Catalog is a members-only copy of the server’s introductions channel. I run it: Alvin, alvinhuanggg on Discord.</li>
+        <li>If you posted an introduction, you have an entry, and members who hold the Sidequester role can read it.</li>
+        <li>Every entry is compared with every other entry by an outside service, Jev, to work out who is likely to work well together.</li>
+        <li>To have everything about you removed, email <a class="email" href="mailto:alvin@aurova.io">alvin@aurova.io</a>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>What your entry holds</h2></div>
+    <div class="main">
+      <p>Everything in your entry comes from your introduction in the Discord channel:</p>
+      <ul>
+        <li>your Discord user ID and the username you had when the entry was made. The ID is how the site knows an entry is yours, and it stays the same if you change your username. It is never shown to other members;</li>
+        <li>the name you gave, and your age and location if you stated them;</li>
+        <li>the full text of your introduction;</li>
+        <li>any links and contact details you wrote in it;</li>
+        <li>the date of the introduction and the ID of the Discord message, which is what the “Introduction” link points to;</li>
+        <li>subject tags, chosen from what you wrote;</li>
+        <li>a list of the members you are most likely to work well with (see Matching).</li>
+      </ul>
+      <p>Nothing is taken from your Discord profile, your connected accounts or your other messages.</p>
+      <h3>How it gets there</h3>
+      <p>I update the catalog from time to time; it does not follow the channel live. An AI assistant (Claude, made by Anthropic) running on my computer reads the introductions channel on my behalf, files each introduction and chooses the subject tags. So when I do an update, the text of that channel passes through Anthropic’s service.</p>
+      <p>Many members are under 18. The catalog only repeats what you chose to post in the introductions channel.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Who can see it</h2></div>
+    <div class="main">
+      <ul>
+        <li>Only people who sign in with a Discord account that is in the server and holds the Sidequester role.</li>
+        <li>A signed-in member can read every entry: name, username, age, location, subjects, the introduction, links, and the link back to your original message. Your contact details are shown when a member asks for them on your entry.</li>
+        <li>Members are never shown Discord IDs, dates, or anyone else’s list of likely matches.</li>
+        <li>I can see everything in the catalog.</li>
+      </ul>
+      <p>The site is not public and tells search engines to stay out. Its code is public on GitHub, but that holds made-up demo entries only, never members’ data.</p>
+      <p>The list is sent a page at a time, and full introductions and contact details one person at a time, with a cap on how fast one account can ask for them. That makes copying the whole catalog slow and noticeable. It does not make it impossible: a member who is allowed to read your entry can still copy it.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Signing in</h2></div>
+    <div class="main">
+      <p>Sign-in goes through Discord. I ask Discord for one permission, to read your membership of the servers you are in, and use it once, for this one server. From Discord’s answer I use your user ID, your username, whether you have finished joining, and your roles. The answer also carries other member details, such as your nickname and avatar; I do not use or keep them. The access Discord grants is thrown away as soon as that check is done.</p>
+      <p>What is kept is a cookie in your own browser. It holds your Discord ID and username, which server and role were checked, and when it runs out, and it is signed so it cannot be altered. It lasts 24 hours. After that you sign in again and the check is repeated, so leaving the server or losing the role ends your access within a day.</p>
+      <p>The site keeps no record of who signed in, what you searched for or whose entries you opened. There is one exception: if an account asks for data faster than the cap allows, its Discord ID is written to a log line, which Cloudflare keeps for up to 7 days.</p>
+      <p>Your browser also remembers whether you chose light or dark. There are no analytics, adverts or trackers. Cloudflare, which hosts the site, handles your IP address and browser details in order to deliver the pages, as any web host does; I do not store them.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Matching</h2></div>
+    <div class="main">
+      <p>Every listed member takes part. There is no separate opt-out: the way out is to have your entry removed.</p>
+      <p>When I update the catalog, each pair of members is sent to Jev, a scoring service from TypeSafe AI. What is sent is the two people’s subject tags and the full text of their introductions, labelled only “first” and “second”. Names, usernames, IDs, ages, locations and contact details are not sent as separate fields, but anything you wrote in your introduction goes with it.</p>
+      <p>Jev answers two questions about the pair: how close your interests are, and whether one of you is looking for something the other offers. I keep one number per pair on my computer. From those numbers each member gets a list of their likeliest matches, which is stored with the catalog. A pair is only sent again if one of the two introductions changes.</p>
+      <p>This changes one thing: when you sign in, the people ranked highest for you are listed first. Nobody else can see your ranking, and no score or reason is shown to anyone.</p>
+      <p>TypeSafe AI processes that text in the United States under its own terms. It says it does not train its models on it. It does not publish a fixed period for how long it keeps the content of requests; it says it keeps it only as long as needed and deletes it on request. <a href="https://help.typesafe.ai/articles/5974925716" target="_blank" rel="noopener noreferrer">TypeSafe’s explanation</a>.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Where it is kept</h2></div>
+    <div class="main">
+      <ul>
+        <li><strong>Cloudflare</strong> holds the live catalog. Each time the catalog changes, the previous version is kept there as a backup. Backups do not expire.</li>
+        <li><strong>My computer</strong> holds a working copy while I update the catalog, the per-pair numbers from Jev, and the assistant’s own record of the work it did, which includes the introductions it read.</li>
+      </ul>
+      <p>Four other companies handle some of this, each under its own terms: <a href="https://discord.com/privacy" target="_blank" rel="noopener noreferrer">Discord</a> (sign-in, and your original messages), <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare</a> (hosting and storage), <a href="https://typesafe.ai/legal/privacy-policy" target="_blank" rel="noopener noreferrer">TypeSafe AI</a> (matching) and <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic</a> (the assistant that files introductions).</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Changing or deleting your data</h2></div>
+    <div class="main">
+      <p>To have everything about you deleted, email <a class="email" href="mailto:alvin@aurova.io">alvin@aurova.io</a> and say which Discord account is yours. I may check with you on Discord before removing anything, so that nobody can remove someone else.</p>
+      <h3>What deletion removes</h3>
+      <ul>
+        <li>your entry in the live catalog, and your place in every other member’s list of matches;</li>
+        <li>the same, from every backup;</li>
+        <li>the working copy on my computer, and the Jev numbers for every pair you were part of.</li>
+      </ul>
+      <p>One thing is kept: your Discord ID, on a do-not-list list stored with the catalog and its backups, so that the next update does not add you back.</p>
+      <h3>How long it takes</h3>
+      <p>I do this by hand, so it happens when I read your email, not automatically. Once I run it, all three removals above happen in one step. The site stops showing you within about a minute, which is how long Cloudflare’s copies take to refresh. A member who already has the page open keeps what is on their screen until they reload.</p>
+      <h3>What deletion does not reach</h3>
+      <ul>
+        <li>your own messages in Discord. Delete those there if you want them gone;</li>
+        <li>whatever TypeSafe AI kept from past scoring requests, and whatever Anthropic kept from the assistant’s work;</li>
+        <li>the assistant’s record of its own work on my computer;</li>
+        <li>anything another member already copied or saved.</li>
+      </ul>
+      <h3>Smaller changes</h3>
+      <p>If you only want something corrected or taken out, tell me by email or on Discord and I will change your entry. Earlier versions of it stay in the backups; ask for deletion if you want those gone as well.</p>
+      <p>Editing or deleting your introduction in Discord does not change the catalog by itself. Neither does leaving the server or losing the role: that ends your access, but your entry stays until you ask for it to be removed.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div class="side"><h2>Changes to this page</h2></div>
+    <div class="main">
+      <p>If the way the site handles your data changes, this page changes with it and the date at the top moves.</p>
+    </div>
+  </section>
+</div>
+</body>
+</html>

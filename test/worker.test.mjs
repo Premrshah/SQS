@@ -25,6 +25,7 @@ function makeEnv(overrides = {}) {
   const assets = {
     '/index.html': '<h1>directory page</h1>',
     '/login.html': '<h1>sign-in page</h1>',
+    '/privacy.html': '<h1>privacy page</h1>',
     '/demo.json': '{"demo":true,"students":[]}',
   };
   return {
@@ -76,8 +77,13 @@ function fakeDiscord(t) {
 }
 
 // A request as the catalog page makes it. Pass `headers` to imitate something else.
+// For the data routes, a "?query" written on the path is sent the way the page sends it: in the
+// X-Catalog-Query header, never in the address.
 function get(env, path, cookies = '', headers = { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'same-origin' }) {
-  return worker.fetch(new Request(ORIGIN + path, { headers: { ...headers, ...(cookies ? { Cookie: cookies } : {}) } }), env);
+  const [address, query] = path.startsWith('/api/') ? path.split('?') : [path];
+  return worker.fetch(new Request(ORIGIN + address, {
+    headers: { ...headers, ...(query ? { 'X-Catalog-Query': query } : {}), ...(cookies ? { Cookie: cookies } : {}) },
+  }), env);
 }
 
 function cookiesFrom(response) {
@@ -100,14 +106,22 @@ test('signed-out visitors only ever get the sign-in page', async () => {
   const home = await get(env, '/');
   assert.equal(await home.text(), '<h1>sign-in page</h1>');
 
-  const api = await get(env, '/api/directory');
-  assert.equal(api.status, 401);
-  assert.doesNotMatch(await api.text(), /Older|Newer/);
+  for (const path of ['/api/directory', '/api/entry?key=0&v=x']) {
+    const api = await get(env, path);
+    assert.equal(api.status, 401, path);
+    assert.doesNotMatch(await api.text(), /Older|Newer|first|second/, path);
+  }
+});
+
+test('the privacy policy can be read without signing in', async () => {
+  const response = await get(makeEnv(), '/privacy');
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '<h1>privacy page</h1>');
 });
 
 test('files are not reachable directly', async () => {
   const env = makeEnv();
-  for (const path of ['/index.html', '/demo.json', '/login.html', '/worker.js', '/.dev.vars', '/private/directory.json']) {
+  for (const path of ['/index.html', '/demo.json', '/login.html', '/privacy.html', '/worker.js', '/.dev.vars', '/private/directory.json']) {
     assert.equal((await get(env, path)).status, 404, path);
   }
 });
@@ -153,10 +167,10 @@ test('a server member gets in and sees the directory', async (t) => {
   const api = await get(env, '/api/directory', cookies);
   assert.equal(api.status, 200);
   assert.equal(api.headers.get('Cache-Control'), 'no-store');
-  assert.deepEqual((await api.json()).students.map((student) => student.name), ['Newer', 'Older']);
+  assert.deepEqual((await api.json()).entries.map((person) => person.name), ['Newer', 'Older']);
 });
 
-test('the directory goes out trimmed to what the page shows', async (t) => {
+test('the list goes out as summaries, trimmed to what the page shows', async (t) => {
   fakeDiscord(t);
   const env = makeEnv();
   const { cookies } = await signIn(env, 'member');
@@ -165,68 +179,158 @@ test('the directory goes out trimmed to what the page shows', async (t) => {
 
   // People who opted out, by id or by handle, are removed on the server.
   assert.doesNotMatch(text, /Opted Out|Also Out|should never leave/);
-  // No sync bookkeeping, opt-out list, internal ids or dates.
-  assert.deepEqual(Object.keys(data).sort(), ['demo', 'students', 'suggested']);
+  // No sync bookkeeping, opt-out list, Discord ids, dates or rankings.
   assert.doesNotMatch(text, /optOut|lastMessageId|posted|2026-|"id"|messageIds|matches/);
-  // A ranking worked out for someone else is never sent to this viewer.
-  assert.deepEqual(data.suggested, []);
+  // Contact details are not in the list at all, only whether someone has any.
+  assert.doesNotMatch(text, /older@example\.com/);
 
-  assert.deepEqual(data.students[1], {
+  assert.equal(data.total, 2);
+  assert.equal(data.matched, 2);
+  assert.deepEqual(data.subjects, [['Physics', 1]]);
+  assert.deepEqual(data.entries[1], {
+    key: 1,
     name: 'Older',
     discord: 'older',
     age: 17,
     location: null,
     subjects: ['Physics'],
-    intro: 'first',
+    excerpt: 'first',
+    more: false,
+    hit: false,
     links: [{ label: 'GitHub', url: 'https://example.com/a' }],
-    contact: [{ label: 'Email', value: 'older@example.com' }],
     introUrl: 'https://discord.com/channels/111/222/501',
+    hasContact: true,
   });
-  assert.equal(data.students[0].introUrl, null);
+  assert.equal(data.entries[0].introUrl, null);
+  assert.equal(data.entries[0].hasContact, false);
 });
 
-test('the directory is only handed to the catalog page itself', async (t) => {
+test('a full intro and contact details are fetched one person at a time', async (t) => {
+  fakeDiscord(t);
+  const long = 'Opening paragraph that is long enough to stand as the excerpt on its own, because it runs comfortably past the minimum length that the cut needs to leave it alone.';
+  const rest = 'A second paragraph that only arrives on request, with the word zebra in it and plenty more text besides to be worth hiding.';
+  const doc = { students: [
+    { id: '1', name: 'Long', intro: long + '\n\n' + rest, posted: '2026-02-01', contact: [{ label: 'Email', value: 'long@example.com' }] },
+    { id: '2', name: 'Short', intro: 'Brief.', posted: '2026-01-01' },
+  ] };
+  const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify(doc) } });
+  const { cookies } = await signIn(env, 'member');
+
+  const list = await (await get(env, '/api/directory', cookies)).json();
+  assert.equal(list.entries[0].excerpt, long);
+  assert.equal(list.entries[0].more, true);
+  assert.equal(list.entries[1].more, false);
+  assert.doesNotMatch(JSON.stringify(list), /zebra|long@example/);
+
+  const detail = await get(env, `/api/entry?key=0&v=${list.version}`, cookies);
+  assert.equal(detail.status, 200);
+  assert.deepEqual(await detail.json(), { intro: long + '\n\n' + rest, contact: [{ label: 'Email', value: 'long@example.com' }] });
+
+  // Searching covers the hidden part too, and says so, without sending it.
+  const search = await (await get(env, '/api/directory?q=zebra', cookies)).json();
+  assert.deepEqual(search.entries.map((person) => [person.name, person.hit]), [['Long', true]]);
+  assert.doesNotMatch(JSON.stringify(search), /zebra/);
+  // Contact details cannot be found by searching.
+  assert.equal((await (await get(env, '/api/directory?q=long%40example', cookies)).json()).matched, 0);
+
+  // A position only means something for the version of the list it came from.
+  assert.equal((await get(env, '/api/entry?key=0&v=outdated', cookies)).status, 409);
+  for (const key of ['7', '-1', 'abc', '']) {
+    assert.equal((await get(env, `/api/entry?key=${key}&v=${list.version}`, cookies)).status, 404, key);
+  }
+});
+
+test('a search written into the address is ignored: it has to come from the page', async (t) => {
   fakeDiscord(t);
   const env = makeEnv();
   const { cookies } = await signIn(env, 'member');
+  const request = new Request(ORIGIN + '/api/directory?q=older', { headers: { 'X-Catalog-Page': '1', Cookie: cookies } });
+  assert.equal((await (await worker.fetch(request, env)).json()).matched, 2);
+  assert.equal((await (await get(env, '/api/directory?q=older', cookies)).json()).matched, 1);
+});
+
+test('the list comes a page at a time, filtered and ordered on the server', async (t) => {
+  fakeDiscord(t);
+  const students = Array.from({ length: 45 }, (_, i) => ({
+    id: String(100 + i),
+    name: 'Person ' + String(i).padStart(2, '0'),
+    intro: i % 2 ? 'likes chess' : 'likes rowing',
+    subjects: [i % 3 ? 'Maths' : 'Art'],
+    posted: '2026-01-' + String(i + 1).padStart(2, '0'),
+  }));
+  const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify({ students }) } });
+  const { cookies } = await signIn(env, 'member');
+  const load = async (query) => (await get(env, '/api/directory' + query, cookies)).json();
+
+  const first = await load('');
+  assert.equal(first.entries.length, 20);
+  assert.equal(first.more, true);
+  assert.equal(first.total, 45);
+  assert.equal(first.entries[0].name, 'Person 44'); // newest first
+  const third = await load('?page=2');
+  assert.deepEqual([third.entries.length, third.more, third.entries.at(-1).name], [5, false, 'Person 00']);
+
+  const chess = await load('?q=CHESS&s=Art&sort=az');
+  assert.equal(chess.matched, 7); // odd (chess) and a multiple of three (Art): 3, 9, 15, 21, 27, 33, 39
+  assert.equal(chess.total, 45);
+  assert.deepEqual(chess.entries.slice(0, 2).map((person) => person.name), ['Person 03', 'Person 09']);
+  assert.ok(chess.entries.every((person) => person.subjects.includes('Art')));
+  assert.equal((await load('?q=nothing-matches-this')).matched, 0);
+});
+
+test('data is only handed to the catalog page itself', async (t) => {
+  fakeDiscord(t);
+  const env = makeEnv();
+  const { cookies } = await signIn(env, 'member');
+  const { version } = await (await get(env, '/api/directory', cookies)).json();
 
   const attempts = {
     'address typed into the browser': { 'Sec-Fetch-Site': 'none' },
     'a plain script with a copied cookie': {},
     'another website': { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'cross-site' },
   };
-  for (const [name, headers] of Object.entries(attempts)) {
-    const response = await get(env, '/api/directory', cookies, headers);
-    assert.equal(response.status, 403, name);
-    assert.doesNotMatch(await response.text(), /Older|Newer/, name);
+  for (const path of ['/api/directory', `/api/entry?key=1&v=${version}`]) {
+    for (const [name, headers] of Object.entries(attempts)) {
+      const response = await get(env, path, cookies, headers);
+      assert.equal(response.status, 403, `${path}: ${name}`);
+      assert.doesNotMatch(await response.text(), /Older|Newer|first|older@/, `${path}: ${name}`);
+    }
+    // Browsers too old to send Sec-Fetch-Site still work.
+    assert.equal((await get(env, path, cookies, { 'X-Catalog-Page': '1' })).status, 200, path);
   }
-  // Browsers too old to send Sec-Fetch-Site still work.
-  assert.equal((await get(env, '/api/directory', cookies, { 'X-Catalog-Page': '1' })).status, 200);
 });
 
-test('each member can only load the directory so many times a minute', async (t) => {
+test('each member has a per-minute allowance, counted separately for the list and for details', async (t) => {
   fakeDiscord(t);
   const log = t.mock.method(console, 'log', () => {});
   const counts = {};
-  const env = makeEnv({
-    RATE_LIMITER: { limit: async ({ key }) => ({ success: (counts[key] = (counts[key] || 0) + 1) <= 3 }) },
-  });
+  const limiter = (allowed) => ({ limit: async ({ key }) => ({ success: (counts[key] = (counts[key] || 0) + 1) <= allowed }) });
+  const env = makeEnv({ RATE_LIMITER: limiter(3), DETAIL_LIMITER: limiter(2) });
   const { cookies } = await signIn(env, 'member');
+  const { version } = await (await get(env, '/api/directory', cookies)).json();
 
-  for (let i = 0; i < 3; i++) assert.equal((await get(env, '/api/directory', cookies)).status, 200);
+  for (let i = 0; i < 2; i++) assert.equal((await get(env, '/api/directory', cookies)).status, 200);
   const blocked = await get(env, '/api/directory', cookies);
   assert.equal(blocked.status, 429);
   assert.equal(blocked.headers.get('Retry-After'), '60');
   assert.doesNotMatch(await blocked.text(), /Older|Newer/);
 
+  // Details have their own allowance, so a full list allowance does not block reading one more intro.
+  for (let i = 0; i < 2; i++) assert.equal((await get(env, `/api/entry?key=1&v=${version}`, cookies)).status, 200);
+  const blockedDetail = await get(env, `/api/entry?key=1&v=${version}`, cookies);
+  assert.equal(blockedDetail.status, 429);
+  assert.doesNotMatch(await blockedDetail.text(), /older@example/);
+
   // Counted per Discord account, and going over is logged with that account.
-  assert.deepEqual(Object.keys(counts), ['directory:42']);
-  assert.ok(log.mock.calls.some((call) => /Rate limit reached by Discord user 42/.test(call.arguments[0])));
+  assert.deepEqual(Object.keys(counts).sort(), ['detail:42', 'list:42']);
+  const logged = log.mock.calls.map((call) => call.arguments[0]);
+  assert.ok(logged.some((line) => /Rate limit reached by Discord user 42 \(list\)/.test(line)));
+  assert.ok(logged.some((line) => /Rate limit reached by Discord user 42 \(detail\)/.test(line)));
 
   // Requests that are refused for other reasons do not use up the allowance.
   await get(env, '/api/directory');
   await get(env, '/api/directory', cookies, {});
-  assert.equal(counts['directory:42'], 4);
+  assert.equal(counts['list:42'], 4);
 });
 
 test('crawlers are told to stay out', async () => {
@@ -279,7 +383,7 @@ test('changing the required role ends sessions issued under the old rule', async
   assert.equal((await get(makeEnv({ DISCORD_ROLE_ID: '999' }), '/api/directory', after.cookies)).status, 401);
 });
 
-test('the viewer is told which entry is theirs, and nothing else about who is who', async (t) => {
+test('the viewer is told which entry is theirs, decided by Discord id', async (t) => {
   fakeDiscord(t);
   const directoryWith = (students, extra = {}) => ({
     DIRECTORY: { get: async () => JSON.stringify({ students, ...extra }) },
@@ -288,33 +392,48 @@ test('the viewer is told which entry is theirs, and nothing else about who is wh
     const { cookies } = await signIn(env, 'member'); // Discord id 42, handle "maya"
     const text = await (await get(env, '/api/directory', cookies)).text();
     assert.doesNotMatch(text, /"id"|"42"/);
-    return JSON.parse(text).students;
+    return JSON.parse(text);
   };
+  const marked = (data) => data.entries.filter((person) => person.you).map((person) => person.name);
 
+  // Their entry is found by id even though they have since renamed themselves, and it leads the list.
   const byId = await load(makeEnv(directoryWith([
-    { id: '7', name: 'Someone Else', discord: 'else', intro: 'x' },
-    { id: '42', name: 'Maya', discord: 'renamed_since', intro: 'x' },
+    { id: '7', name: 'Someone Else', discord: 'else', intro: 'x', posted: '2026-02-01' },
+    { id: '42', name: 'Maya', discord: 'old_handle', intro: 'x', posted: '2026-01-01' },
   ])));
-  assert.deepEqual(byId.map((student) => [student.name, student.you]), [['Someone Else', undefined], ['Maya', true]]);
+  assert.deepEqual(byId.entries.map((person) => person.name), ['Maya', 'Someone Else']);
+  assert.deepEqual(marked(byId), ['Maya']);
+  assert.equal(byId.listed, true);
 
-  // An entry filed without a Discord id is matched by handle instead.
-  const byHandle = await load(makeEnv(directoryWith([{ id: 'u:maya', name: 'Maya', discord: 'Maya', intro: 'x' }])));
-  assert.equal(byHandle[0].you, true);
+  // A handle never claims an entry that belongs to another id: someone else used to be called "maya".
+  const reused = await load(makeEnv(directoryWith([{ id: '7', name: 'Previous Maya', discord: 'maya', intro: 'x' }])));
+  assert.deepEqual(marked(reused), []);
+  assert.equal(reused.listed, false);
+  const both = await load(makeEnv(directoryWith([
+    { id: '7', name: 'Previous Maya', discord: 'maya', intro: 'x', posted: '2026-02-01' },
+    { id: '42', name: 'Real Maya', discord: 'maya_new', intro: 'x', posted: '2026-01-01' },
+  ])));
+  assert.deepEqual(marked(both), ['Real Maya']);
 
-  // Someone with no entry, or who opted out, simply has none marked.
-  assert.ok((await load(makeEnv(directoryWith([{ id: '7', name: 'Someone Else', intro: 'x' }])))).every((student) => !student.you));
-  assert.deepEqual(await load(makeEnv(directoryWith([{ id: '42', name: 'Maya', intro: 'x' }], { optOut: ['42'] }))), []);
+  // Only an entry filed without a Discord id falls back to the handle.
+  const legacy = await load(makeEnv(directoryWith([{ id: 'u:maya', name: 'Maya', discord: 'Maya', intro: 'x' }])));
+  assert.deepEqual(marked(legacy), ['Maya']);
+
+  // Someone who opted out has no entry, and so nothing marked.
+  const out = await load(makeEnv(directoryWith([{ id: '42', name: 'Maya', intro: 'x' }], { optOut: ['42'] })));
+  assert.deepEqual([out.total, out.listed], [0, false]);
 
   // Demo data has nobody real in it, so its first entry stands in.
   const demo = await load(makeEnv(directoryWith([{ id: 'demo-01', name: 'First', intro: 'x' }, { id: 'demo-02', name: 'Second', intro: 'x' }], { demo: true })));
-  assert.deepEqual(demo.map((student) => Boolean(student.you)), [true, false]);
+  assert.deepEqual(marked(demo), ['First']);
 });
 
-test('the viewer gets their own ranking of people, and only theirs', async (t) => {
+test('the viewer gets the list in their own ranking, and nobody else can', async (t) => {
   fakeDiscord(t);
   const doc = {
     optOut: ['9'],
     students: [
+      { id: '5', name: 'Unranked', intro: 'x', posted: '2026-01-05' },
       { id: '7', name: 'Second Best', intro: 'x', posted: '2026-01-04', matches: ['42', '8'] },
       { id: '8', name: 'Best', intro: 'x', posted: '2026-01-03', matches: ['7'] },
       { id: '9', name: 'Opted Out', intro: 'x', posted: '2026-01-02' },
@@ -323,11 +442,19 @@ test('the viewer gets their own ranking of people, and only theirs', async (t) =
     ],
   };
   const env = makeEnv({ DIRECTORY: { get: async () => JSON.stringify(doc) } });
-  const { cookies } = await signIn(env, 'member'); // Discord id 42
-  const data = await (await get(env, '/api/directory', cookies)).json();
+  const names = async (code, query = '') => {
+    const { cookies } = await signIn(env, code);
+    const data = await (await get(env, '/api/directory' + query, cookies)).json();
+    assert.ok(data.entries.every((person) => !('matches' in person)));
+    return [data.sort, data.canRank, ...data.entries.map((person) => person.name)];
+  };
 
-  assert.deepEqual(data.suggested.map((index) => data.students[index].name), ['Best', 'Second Best']);
-  assert.ok(data.students.every((student) => !('matches' in student)));
+  // Discord id 42: themselves, then their ranking, then everyone else newest first.
+  assert.deepEqual(await names('member'), ['you', true, 'Maya', 'Best', 'Second Best', 'Unranked']);
+  assert.deepEqual(await names('member', '?sort=new'), ['new', true, 'Maya', 'Unranked', 'Second Best', 'Best']);
+  // Someone with no entry gets no ranking, and cannot ask for one.
+  assert.deepEqual(await names('norole'), ['new', false, 'Unranked', 'Second Best', 'Best', 'Maya']);
+  assert.deepEqual(await names('norole', '?sort=you'), ['new', false, 'Unranked', 'Second Best', 'Best', 'Maya']);
 });
 
 test('Discord errors never let anyone in', async (t) => {
@@ -375,15 +502,16 @@ test('forged, tampered and foreign sessions are rejected', async (t) => {
   assert.equal((await get(makeEnv({ DISCORD_GUILD_ID: '999' }), '/api/directory', cookies)).status, 401);
 });
 
-test('sessions expire after a week, forcing a fresh membership check', async (t) => {
+test('sessions expire after a day, forcing a fresh membership and role check', async (t) => {
   fakeDiscord(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-28T12:00:00Z') });
   const env = makeEnv();
   const { cookies } = await signIn(env, 'member');
+  assert.match((await signIn(env, 'member')).response.headers.getSetCookie().at(-1), /Max-Age=86400/);
 
-  t.mock.timers.tick(6 * 24 * 60 * 60 * 1000);
+  t.mock.timers.tick(23 * 60 * 60 * 1000);
   assert.equal((await get(env, '/api/directory', cookies)).status, 200);
-  t.mock.timers.tick(2 * 24 * 60 * 60 * 1000);
+  t.mock.timers.tick(2 * 60 * 60 * 1000);
   assert.equal((await get(env, '/api/directory', cookies)).status, 401);
   assert.equal(await (await get(env, '/', cookies)).text(), '<h1>sign-in page</h1>');
 });
@@ -399,9 +527,15 @@ test('signing out clears the session', async (t) => {
 
 test('the demo entries show until real data is synced', async (t) => {
   fakeDiscord(t);
-  const env = makeEnv({ DIRECTORY: { get: async () => null } });
+  const demo = JSON.stringify({ demo: true, students: [{ id: 'demo-01', name: 'Demo Person', intro: 'x' }] });
+  const env = makeEnv({
+    DIRECTORY: { get: async () => null },
+    ASSETS: { fetch: async (url) => new Response(new URL(url).pathname === '/demo.json' ? demo : '<h1>page</h1>') },
+  });
   const { cookies } = await signIn(env, 'member');
-  assert.deepEqual(await (await get(env, '/api/directory', cookies)).json(), { demo: true, students: [], suggested: [] });
+  const data = await (await get(env, '/api/directory', cookies)).json();
+  assert.equal(data.demo, true);
+  assert.deepEqual(data.entries.map((person) => person.name), ['Demo Person']);
 });
 
 test('a misconfigured deployment fails closed', async () => {

@@ -27,13 +27,16 @@
     { "binding": "DIRECTORY", "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID" }
   ],
 
-  // Anti-scraping: each signed-in member can load the directory at most 20 times a minute.
+  // Anti-scraping. The list comes a page at a time (searching fetches pages as you type, hence the
+  // larger allowance); full intros and contact details are fetched one person at a time.
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 90, "period": 60 } },
+    { "name": "DETAIL_LIMITER", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
   ],
 
-  // Keeps the Worker's log lines (sign-in redirect address, rate limit hits) viewable in Cloudflare.
-  "observability": { "enabled": true },
+  // Keeps only the lines the Worker writes itself (the sign-in redirect address, rate limit hits).
+  // Cloudflare's per-request logs are off, so visits are not recorded.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
 
   // Only members of this Discord server who also hold this role get in.
   // DISCORD_ROLE_ID is optional: remove it to let in every member of the server.

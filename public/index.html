@@ -44,7 +44,8 @@
     button:hover sup { color: inherit; }
   }
   :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-  mark, [aria-pressed="true"].subject { background: var(--mark); color: var(--on-mark); }
+  mark, [aria-pressed="true"].subject, .more.hit { background: var(--mark); color: var(--on-mark); }
+  button:disabled { cursor: default; color: var(--quiet); }
 
   /* ---------- top: name of the thing on the left, the two ways to narrow it on the right ---------- */
   .top { padding-bottom: 36px; }
@@ -87,7 +88,7 @@
 
   /* ---------- the register ---------- */
   #list { margin: 0; padding: 0; list-style: none; }
-  .entry, #empty { border-top: 2px solid var(--ink); padding: 16px 0 44px; }
+  .entry, #empty, #pager { border-top: 2px solid var(--ink); padding: 16px 0 44px; }
   .entry:first-child, #list:empty + #empty { border-top-width: 5px; }
   .entry h2 { margin: 0; font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.025em; overflow-wrap: anywhere; }
   .facts { display: flex; flex-direction: column; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--quiet); overflow-wrap: anywhere; }
@@ -101,11 +102,13 @@
   /* Your own entry leads the register. */
   .you { display: inline-block; margin-bottom: 6px; padding: 1px 6px; background: var(--mark); color: var(--on-mark); font-size: 13px; font-weight: 700; }
 
-  #empty { margin: 0; }
-  #empty button { text-decoration: underline; text-underline-offset: 3px; }
+  #empty, #pager { margin: 0; }
+  #empty button, .links button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  #next { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 
   footer { border-top: 2px solid var(--ink); padding-top: 14px; font-size: 14px; color: var(--quiet); }
   footer p { max-width: 66ch; margin: 0; }
+  footer .side { display: flex; flex-direction: column; align-items: flex-start; }
 
   @media (max-width: 599px) {
     .page { padding: 32px 18px 72px; }
@@ -117,11 +120,11 @@
     .status { margin-top: 12px; }
     .sort { margin: 12px 0 0 auto; }
     .theme { margin-top: 12px; }
-    .entry, #empty { padding-bottom: 32px; }
+    .entry, #empty, #pager { padding-bottom: 32px; }
     .facts, .tags { flex-direction: row; flex-wrap: wrap; gap: 0 14px; }
     .tags { margin-top: 4px; }
     .intro { margin-top: 12px; }
-    footer .side { margin-bottom: 8px; }
+    footer .side { flex-direction: row; gap: 14px; margin-bottom: 8px; }
   }
 </style>
 <script>
@@ -161,8 +164,13 @@
     <span class="main">Nobody matches that. <button type="button" id="clear-empty">Clear the search</button></span>
   </p>
 
+  <p id="pager" class="row" hidden>
+    <span class="side"></span>
+    <span class="main"><button type="button" id="next">Show more</button></span>
+  </p>
+
   <footer class="row">
-    <div class="side"><a href="/auth/logout">Sign out</a></div>
+    <div class="side"><a href="/auth/logout">Sign out</a><a href="/privacy">Privacy</a></div>
     <p class="main">Entries are pulled direct from the Discord channel, please contact me on Discord (alvinhuanggg) if you want anything changed or removed, I’d be happy to oblige!</p>
   </footer>
 </div>
@@ -170,22 +178,16 @@
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var students = [];
-  var isDemo = false;
-  var me = null;              // the viewer's own entry, if they have one
-  var defaultSort = 'new';    // becomes 'you' when the viewer has a ranking of their own
-  var subjectCounts = {};
-  var state = { q: '', subject: '', sort: 'new' };
-  var expanded = new Set();   // intros the reader opened with "Read more"
-  var shut = new Set();       // intros the reader closed again while a search had opened them
 
-  // An intro at least this much longer than its excerpt gets a "Read more".
-  var EXCERPT_MIN = 140, EXCERPT_MAX = 420, WORTH_HIDING = 80;
-
-  // Lowercase and strip accents, so "sofia" finds "Sofía".
-  function fold(text) {
-    return String(text || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  }
+  // What the reader has asked for. An empty sort lets the server choose: "For you" when the
+  // reader has a ranking of their own, otherwise newest first.
+  var state = { q: '', subject: '', sort: '' };
+  // What the server last sent: one or more pages of summaries, plus the totals around them.
+  var view = { entries: [], total: 0, matched: 0, more: false, page: 0, version: '', canRank: false,
+               listed: true, demo: false, sort: 'new', subjects: [] };
+  var details = new Map();   // full intro and contact details, fetched one person at a time
+  var open = new Set();      // intros currently shown in full
+  var latest = 0;            // only the newest request is allowed to draw
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -194,27 +196,7 @@
     return node;
   }
 
-  // The opening of an intro: its first paragraph. A first paragraph that is only a greeting
-  // pulls in the next one, and a wall of text is cut at a sentence. Returns null when the
-  // intro is short enough to show whole.
-  function excerptOf(text) {
-    var paragraphs = text.split(/\n\s*\n/);
-    var out = paragraphs.shift();
-    while (out.length < EXCERPT_MIN && paragraphs.length) out += '\n\n' + paragraphs.shift();
-    var ellipsis = false;
-    if (out.length > EXCERPT_MAX) {
-      var cut = out.slice(0, EXCERPT_MAX);
-      var stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('\n'));
-      if (stop >= EXCERPT_MAX / 2) {
-        out = cut.slice(0, stop + 1).trimEnd();
-      } else {
-        out = cut.slice(0, Math.max(cut.lastIndexOf(' '), EXCERPT_MAX / 2)).trimEnd();
-        ellipsis = true;
-      }
-    }
-    if (text.length - out.length < WORTH_HIDING) return null;
-    return { text: out, ellipsis: ellipsis };
-  }
+  function termsOf(text) { return text.trim().split(/\s+/).filter(Boolean); }
 
   // Returns the text with search terms wrapped in <mark>. Built from text nodes, never HTML.
   function highlight(text, terms) {
@@ -230,45 +212,173 @@
     return frag;
   }
 
+  // ---------- talking to the server ----------
+
+  // Every request carries the page's own header; the server answers nothing else. What is being
+  // asked for goes in a second header instead of the address, so searches are never part of a URL.
+  function ask(path, params) {
+    var headers = { 'X-Catalog-Page': '1', 'X-Catalog-Query': params.toString() };
+    return fetch(path, { credentials: 'same-origin', headers: headers }).then(function (response) {
+      if (response.status === 401) {
+        // The session ran out. Reloading lands on the sign-in page.
+        location.reload();
+        return new Promise(function () {});
+      }
+      if (response.status === 429) throw new Error('slow down');
+      if (response.status === 409) throw new Error('stale');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    });
+  }
+
+  // Fetches the first page of the current search, or the next page of it.
+  function load(fromTheTop) {
+    var mine = ++latest;
+    var params = new URLSearchParams();
+    if (state.q.trim()) params.set('q', state.q.trim());
+    if (state.subject) params.set('s', state.subject);
+    if (state.sort) params.set('sort', state.sort);
+    if (!fromTheTop) params.set('page', view.page + 1);
+    return ask('/api/directory', params).then(function (data) {
+      if (mine !== latest) return;
+      if (data.version !== view.version) { details.clear(); open.clear(); }
+      data.entries = fromTheTop ? data.entries : view.entries.concat(data.entries);
+      view = data;
+      render();
+    }).catch(function (error) {
+      if (mine !== latest) return;
+      $('count').textContent = error.message === 'slow down'
+        ? 'Too many requests in a short time. Wait a minute, then try again.'
+        : 'Couldn’t load the catalog. Refresh to try again.';
+    });
+  }
+
+  // Makes sure one person's full intro and contact details are here, then carries on.
+  function need(person, button, then) {
+    if (details.has(person.key)) { then(); return; }
+    var label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Loading';
+    ask('/api/entry', new URLSearchParams({ key: person.key, v: view.version })).then(function (detail) {
+      details.set(person.key, detail);
+      then();
+    }).catch(function (error) {
+      // The catalog was updated since this list was fetched, so positions have moved. Start again.
+      if (error.message === 'stale') { load(true); return; }
+      button.disabled = false;
+      button.textContent = error.message === 'slow down' ? 'Too many at once. Try again in a minute' : label;
+    });
+  }
+
+  // ---------- drawing ----------
+
   function subjectButton(subject, count) {
     var button = el('button', 'subject', subject);
     button.type = 'button';
-    button.dataset.subject = subject;
     button.setAttribute('aria-pressed', String(subject === state.subject));
     if (count) button.append(el('sup', '', count));
-    button.addEventListener('click', function () { toggleSubject(subject); });
+    button.addEventListener('click', function () {
+      state.subject = state.subject === subject ? '' : subject;
+      update();
+    });
     return button;
   }
 
-  function outsideLink(label, url, terms) {
-    var a = el('a');
-    a.append(highlight(label, terms || []));
+  function outsideLink(label, url) {
+    var a = el('a', '', label);
     a.href = url;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     return a;
   }
 
-  // Long intros show their opening with a toggle for the rest. A search that matches text
-  // in the hidden part opens the intro, so the match is never out of sight.
-  function fillIntro(node, s, terms) {
-    node.textContent = '';
-    if (!s._excerpt) { node.append(highlight(s.intro, terms)); return; }
+  function entry(person, terms) {
+    var li = el('li', 'entry row');
 
-    var hidden = fold(s.intro.slice(s._excerpt.text.length));
-    var matchInHidden = terms.some(function (t) { return hidden.indexOf(fold(t)) !== -1; });
-    var open = expanded.has(s._key) || (matchInHidden && !shut.has(s._key));
+    // Left: the record.
+    var side = el('div', 'side');
+    if (person.you) side.append(el('span', 'you', 'You'));
+    var name = el('h2');
+    name.append(highlight(person.name, terms));
+    side.append(name);
 
-    node.append(highlight(open ? s.intro : s._excerpt.text + (s._excerpt.ellipsis ? '…' : ''), terms), ' ');
-    var toggle = el('button', 'more', open ? 'Show less' : 'Read more');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', String(open));
-    toggle.addEventListener('click', function () {
-      if (open) { expanded.delete(s._key); shut.add(s._key); } else { expanded.add(s._key); shut.delete(s._key); }
-      fillIntro(node, s, terms);
-      node.querySelector('.more').focus();
-    });
-    node.append(toggle);
+    var facts = el('div', 'facts');
+    if (person.discord) {
+      var handle = el('span', 'handle');
+      handle.append(highlight('@' + person.discord, terms));
+      facts.append(handle);
+    }
+    if (person.age) facts.append(el('span', '', 'Age ' + person.age));
+    if (person.location) {
+      var place = el('span');
+      place.append(highlight(person.location, terms));
+      facts.append(place);
+    }
+    if (facts.childNodes.length) side.append(facts);
+
+    if (person.subjects.length) {
+      var tags = el('div', 'tags');
+      person.subjects.forEach(function (subject) { tags.append(subjectButton(subject)); });
+      side.append(tags);
+    }
+
+    // Right: their words, then where to find them. The opening of the intro comes with the list;
+    // the rest of it, and any contact details, are fetched when the reader asks.
+    var main = el('div', 'main');
+    var intro = el('p', 'intro');
+    var links = el('div', 'links');
+    main.append(intro, links);
+    li.append(side, main);
+
+    function paint(focus) {
+      var detail = details.get(person.key);
+      var full = Boolean(detail) && open.has(person.key);
+
+      intro.textContent = '';
+      intro.append(highlight(full ? detail.intro : person.excerpt, terms));
+      if (person.more) {
+        // The highlighter on "Read more" means what was searched for is in the part not shown yet.
+        var toggle = el('button', 'more' + (person.hit && !full ? ' hit' : ''), full ? 'Show less' : 'Read more');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', String(full));
+        toggle.addEventListener('click', function () {
+          if (full) { open.delete(person.key); paint('more'); return; }
+          need(person, toggle, function () { open.add(person.key); paint('more'); });
+        });
+        intro.append(' ', toggle);
+      }
+
+      links.textContent = '';
+      person.links.forEach(function (link) { links.append(outsideLink(link.label, link.url)); });
+      if (/^https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/.test(person.introUrl || '')) {
+        var jump = outsideLink('Introduction', person.introUrl);
+        jump.title = 'Open their intro message in Discord';
+        links.append(jump);
+      }
+      if (detail) {
+        detail.contact.forEach(function (item) {
+          var node;
+          if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value)) {
+            node = el('a', '', item.value);
+            node.href = 'mailto:' + item.value;
+          } else {
+            node = el('span', '', (item.label ? item.label + ' ' : '') + item.value);
+          }
+          links.append(node);
+        });
+      } else if (person.hasContact) {
+        var contact = el('button', 'contact', 'Contact');
+        contact.type = 'button';
+        contact.addEventListener('click', function () { need(person, contact, function () { paint('links'); }); });
+        links.append(contact);
+      }
+      links.hidden = !links.childNodes.length;
+
+      if (focus === 'more' && intro.querySelector('.more')) intro.querySelector('.more').focus();
+      if (focus === 'links' && links.querySelector('a[href^="mailto:"]')) links.querySelector('a[href^="mailto:"]').focus();
+    }
+    paint();
+    return li;
   }
 
   // Shown first to a signed-in member who has no entry.
@@ -282,190 +392,85 @@
     return li;
   }
 
-  function entry(s, terms) {
-    var li = el('li', 'entry row');
-    li.dataset.key = s._key;
-
-    // Left: the record.
-    var side = el('div', 'side');
-    if (s.you) side.append(el('span', 'you', 'You'));
-    var name = el('h2');
-    name.append(highlight(s.name, terms));
-    side.append(name);
-
-    var facts = el('div', 'facts');
-    if (s.discord) {
-      var handle = el('span', 'handle');
-      handle.append(highlight('@' + s.discord, terms));
-      facts.append(handle);
-    }
-    if (s.age) facts.append(el('span', '', 'Age ' + s.age));
-    if (s.location) {
-      var place = el('span');
-      place.append(highlight(s.location, terms));
-      facts.append(place);
-    }
-    if (facts.childNodes.length) side.append(facts);
-
-    if (s.subjects.length) {
-      var tags = el('div', 'tags');
-      s.subjects.forEach(function (subject) { tags.append(subjectButton(subject)); });
-      side.append(tags);
-    }
-    li.append(side);
-
-    // Right: their words, then where to find them.
-    var main = el('div', 'main');
-    var intro = el('p', 'intro');
-    fillIntro(intro, s, terms);
-    main.append(intro);
-
-    var links = el('div', 'links');
-    s.links.forEach(function (link) { links.append(outsideLink(link.label || 'Link', link.url)); });
-    if (s.introUrl) {
-      var jump = outsideLink('Introduction', s.introUrl);
-      jump.title = 'Open their intro message in Discord';
-      links.append(jump);
-    }
-    s.contact.forEach(function (item) {
-      var node;
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value)) {
-        node = el('a');
-        node.href = 'mailto:' + item.value;
-        node.append(highlight(item.value, terms));
-      } else {
-        node = el('span');
-        node.append(highlight((item.label ? item.label + ' ' : '') + item.value, terms));
-      }
-      links.append(node);
-    });
-    if (links.childNodes.length) main.append(links);
-    li.append(main);
-
-    return li;
-  }
-
-  // The subject index: alphabetical, like the back of a book, with how many people each has.
-  function renderSubjects() {
-    subjectCounts = {};
-    students.forEach(function (s) {
-      s.subjects.forEach(function (subject) { subjectCounts[subject] = (subjectCounts[subject] || 0) + 1; });
-    });
-    var box = $('subjects');
-    box.textContent = '';
-    Object.keys(subjectCounts).sort(function (a, b) { return a.localeCompare(b); }).forEach(function (subject) {
-      box.append(subjectButton(subject, subjectCounts[subject]));
-    });
-  }
-
   function render() {
-    var terms = state.q.trim().split(/\s+/).filter(Boolean);
-    var folded = terms.map(fold);
-
-    var shown = students.filter(function (s) {
-      if (state.subject && s.subjects.indexOf(state.subject) === -1) return false;
-      return folded.every(function (t) { return s._haystack.indexOf(t) !== -1; });
-    });
-    // "For you" puts the people the viewer is most likely to mesh with first, then everyone else
-    // newest first. The server sends the list newest first, so `_key` is the "Newest" order.
-    shown.sort(state.sort === 'az'
-      ? function (a, b) { return String(a.name).localeCompare(String(b.name)); }
-      : state.sort === 'you'
-        ? function (a, b) { return a._rank - b._rank; }
-        : function (a, b) { return a._key - b._key; });
-
-    // The viewer's own entry always leads, whatever the order.
-    var mine = shown.indexOf(me);
-    if (mine > 0) { shown.splice(mine, 1); shown.unshift(me); }
-
+    var terms = termsOf(state.q);
     var filtered = Boolean(terms.length || state.subject);
+
+    // The subject index: alphabetical, like the back of a book, with how many people each has.
+    var index = $('subjects');
+    index.textContent = '';
+    view.subjects.forEach(function (pair) { index.append(subjectButton(pair[0], pair[1])); });
+
     var list = $('list');
     list.textContent = '';
-    if (!filtered && !me && students.length) list.append(notListedRow());
-    shown.forEach(function (s) { list.append(entry(s, terms)); });
-    $('empty').hidden = shown.length > 0 || students.length === 0;
+    if (!filtered && !view.listed && view.total) list.append(notListedRow());
+    view.entries.forEach(function (person) { list.append(entry(person, terms)); });
+
+    $('pager').hidden = !view.more;
+    $('next').disabled = false;
+    $('next').textContent = 'Show more';
+    $('empty').hidden = view.matched > 0 || view.total === 0;
     $('clear').hidden = !filtered;
     $('count').textContent = (filtered
-      ? shown.length + ' of ' + students.length
-      : students.length + (students.length === 1 ? ' student' : ' students')) + (isDemo ? ' (demo)' : '');
+      ? view.matched + ' of ' + view.total
+      : view.total + (view.total === 1 ? ' student' : ' students')) + (view.demo ? ' (demo)' : '');
 
-    document.querySelectorAll('#subjects .subject').forEach(function (button) {
-      button.setAttribute('aria-pressed', String(button.dataset.subject === state.subject));
-    });
     document.querySelectorAll('.sort button').forEach(function (button) {
-      button.setAttribute('aria-pressed', String(button.dataset.sort === state.sort));
+      if (button.dataset.sort === 'you') button.hidden = !view.canRank;
+      button.setAttribute('aria-pressed', String(button.dataset.sort === view.sort));
     });
     if ($('q').value !== state.q) $('q').value = state.q;
   }
 
+  // ---------- what the reader does ----------
+
   // Filters live in the URL hash, so a filtered view can be shared as a link.
   function readHash() {
     var params = new URLSearchParams(location.hash.slice(1));
+    var sort = params.get('sort');
     state.q = params.get('q') || '';
     state.subject = params.get('s') || '';
-    var sort = params.get('sort');
-    state.sort = sort === 'az' || sort === 'new' || (sort === 'you' && defaultSort === 'you') ? sort : defaultSort;
+    state.sort = sort === 'az' || sort === 'new' || sort === 'you' ? sort : '';
   }
   function writeHash() {
     var params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.subject) params.set('s', state.subject);
-    if (state.sort !== defaultSort) params.set('sort', state.sort);
+    if (state.sort) params.set('sort', state.sort);
     var hash = params.toString();
     try {
       history.replaceState(null, '', hash ? '#' + hash : location.pathname + location.search);
     } catch (e) { /* some embeds forbid it; the page works without it */ }
   }
-  function update() { writeHash(); render(); }
+  function update() { writeHash(); load(true); }
+  function clearFilters() { state.q = ''; state.subject = ''; update(); }
 
-  function toggleSubject(subject) {
-    state.subject = state.subject === subject ? '' : subject;
-    update();
-  }
-  function clearFilters() { state.q = ''; state.subject = ''; shut.clear(); update(); }
-
-  $('q').addEventListener('input', function (e) { state.q = e.target.value; shut.clear(); update(); });
+  // Searching happens on the server, so wait for a pause in typing before asking.
+  var typing;
+  $('q').addEventListener('input', function (e) {
+    state.q = e.target.value;
+    clearTimeout(typing);
+    typing = setTimeout(update, 250);
+  });
   $('clear').addEventListener('click', clearFilters);
   $('clear-empty').addEventListener('click', clearFilters);
+  $('next').addEventListener('click', function () {
+    $('next').disabled = true;
+    $('next').textContent = 'Loading';
+    load(false);
+  });
   document.querySelectorAll('.sort button').forEach(function (button) {
-    button.addEventListener('click', function () { state.sort = button.dataset.sort; update(); });
+    button.addEventListener('click', function () {
+      // Choosing the order the server would pick anyway keeps the address clean.
+      var usual = view.canRank ? 'you' : 'new';
+      state.sort = button.dataset.sort === usual ? '' : button.dataset.sort;
+      update();
+    });
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
   });
-  window.addEventListener('hashchange', function () { readHash(); render(); });
-
-  function start(data) {
-    students = (data.students || []).filter(Boolean);
-    isDemo = Boolean(data.demo);
-
-    students.forEach(function (s, index) {
-      s._key = index;
-      s.introUrl = /^https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/.test(s.introUrl || '') ? s.introUrl : '';
-      s.intro = String(s.intro || '').trim();
-      s._excerpt = excerptOf(s.intro);
-      s.subjects = s.subjects || [];
-      s.links = (s.links || []).filter(function (l) { return l && /^https?:\/\//i.test(l.url || ''); });
-      s.contact = (s.contact || []).filter(function (c) { return c && c.value; });
-      s._haystack = fold([s.name, s.discord, s.location, s.subjects.join(' '), s.intro,
-        s.links.map(function (l) { return l.label; }).join(' '),
-        s.contact.map(function (c) { return (c.label || '') + ' ' + c.value; }).join(' ')].join(' '));
-    });
-
-    me = students.filter(function (s) { return s.you; })[0] || null;
-
-    // The viewer's ranking arrives as positions in the list, best first.
-    var ranked = (data.suggested || []).map(function (index) { return students[index]; })
-      .filter(function (s) { return s && s !== me; });
-    students.forEach(function (s) { s._rank = ranked.length + s._key; });
-    ranked.forEach(function (s, place) { s._rank = place; });
-    defaultSort = ranked.length ? 'you' : 'new';
-    document.querySelector('[data-sort="you"]').hidden = !ranked.length;
-
-    readHash();
-    renderSubjects();
-    render();
-  }
+  window.addEventListener('hashchange', function () { readHash(); load(true); });
 
   // Light or dark: follows the system until the reader picks one, then remembers the pick.
   var root = document.documentElement;
@@ -481,24 +486,8 @@
   if (systemDark.addEventListener) systemDark.addEventListener('change', labelTheme);
   labelTheme();
 
-  // The server only answers this request when it carries the page's own header.
-  fetch('/api/directory', { credentials: 'same-origin', headers: { 'X-Catalog-Page': '1' } })
-    .then(function (response) {
-      if (response.status === 401) {
-        // The session ran out. Reloading lands on the sign-in page.
-        location.reload();
-        return new Promise(function () {});
-      }
-      if (response.status === 429) throw new Error('slow down');
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      return response.json();
-    })
-    .then(start)
-    .catch(function (error) {
-      $('count').textContent = error.message === 'slow down'
-        ? 'Too many loads in a short time. Wait a minute, then refresh.'
-        : 'Couldn’t load the catalog. Refresh to try again.';
-    });
+  readHash();
+  load(true);
 })();
 </script>
 </body>

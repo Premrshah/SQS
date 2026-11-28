@@ -58,7 +58,7 @@
   .small { max-width: 58ch; font-size: 14px; color: var(--quiet); }
   .small a { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   .small a:hover, .small a:focus-visible { background: var(--mark); color: var(--on-mark); }
-  #theme { margin-top: 18px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--quiet); font: inherit; font-size: 14px; cursor: pointer; }
+  #theme { margin-top: 8px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--quiet); font: inherit; font-size: 14px; cursor: pointer; }
   #theme:hover, #theme:focus-visible { background: var(--mark); color: var(--on-mark); }
 </style>
 <script>
@@ -77,6 +77,7 @@
   <p id="notice" role="alert" hidden></p>
   <div><a class="button" href="/auth/login">Sign in with Discord</a></div>
   <p class="small">We ask Discord only the minimum information needed, nothing more. I’d be happy to show you your own entry in the database, and the entire codebase minus the database is open-source on my <a href="https://github.com/alvinhhh/sqs" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+  <p class="small"><a href="/privacy">How your data is handled</a></p>
   <button type="button" id="theme"></button>
 </main>
 <script>

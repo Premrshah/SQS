@@ -20,33 +20,58 @@ intro in full, searchable by subject, with their links and any contact details t
 | Path | What it is |
 | --- | --- |
 | `worker.js` | Discord sign-in, the membership check, and the gate in front of everything else. |
-| `public-view.js` | Trims the stored directory down to what the page shows before anything is sent. |
+| `public-view.js` | Decides what may leave the server: a page of summaries, or one person's details. |
 | `public/index.html` | The directory page. |
 | `public/login.html` | The sign-in page. |
+| `public/privacy.html` | The privacy policy, served at `/privacy` without signing in. |
 | `public/demo.json` | Fictional entries, shown until real data is synced. Also documents the data shape. |
 | `scripts/data.mjs` | Pulls the directory out of KV and pushes it back (with checks and a backup). |
 | `scripts/mesh.mjs` | Scores every pair of people with the Jev API and writes each person's ranking. |
+| `scripts/forget.mjs` | Removes one person from the live record, every backup and the local copies. |
 | `test/worker.test.mjs` | Tests for the gate. |
 
 Sign-in asks Discord for a single permission (`guilds.members.read`), uses it once to check membership of
 the server in `DISCORD_GUILD_ID` (and the role in `DISCORD_ROLE_ID`, when set), then discards the Discord
-token. The visitor gets a signed cookie that lasts 7 days, after which the check runs again, so someone
-who leaves or loses the role keeps access for at most a week. The cookie also carries their Discord id,
-which is how the server knows which entry is theirs; ids are never sent to the page.
+token. The visitor gets a signed cookie that lasts 24 hours, after which the check runs again, so someone
+who leaves or loses the role keeps access for at most a day. The cookie also carries their Discord id,
+which is how the server knows which entry is theirs; ids are never sent to the page. The id decides whose
+entry is whose even after a rename: a handle only identifies entries that were filed without an id.
 
 ## Against scraping
 
 - Nothing is reachable without signing in, `robots.txt` disallows everything, and every response is
   marked `noindex`.
-- The directory is only handed to the catalog page's own request. Opening the data address directly,
-  calling it from another site, or fetching it with a plain script gets a 403.
-- Each member can load it 20 times a minute. Going over that returns a 429 and logs the Discord
-  account, which is the only thing ever logged about a visitor.
-- What is sent is trimmed to what the page shows: no internal ids, dates, opt-out list or sync
-  bookkeeping, and nobody who opted out.
+- Data is only handed to the catalog page's own request. Opening a data address directly, calling it
+  from another site, or fetching it with a plain script gets a 403.
+- The list arrives 20 summaries at a time, searched and ordered on the server. A full intro and any
+  contact details are fetched one person at a time, when a reader asks for them.
+- Each member can make 90 list requests and 30 detail requests a minute. Going over either returns a
+  429 and logs the Discord account, which is the only thing ever logged about a visitor. Cloudflare's
+  own per-request logs are switched off.
+- What someone searches for, and whose entry they open, travels in a request header, never in an address.
+- What is sent is trimmed to what the page shows: no Discord ids, dates, opt-out list or sync
+  bookkeeping, nobody who opted out, and nobody else's ranking.
 
 This raises the effort and leaves a trail. It cannot stop a signed-in member from copying what they
 are allowed to read.
+
+## Privacy
+
+`public/privacy.html` describes what this code does with members' data. It is linked from the sign-in
+page and the catalog, and it names an address for deletion requests. If you change how data is
+collected, shown, matched, backed up or removed, change that page in the same commit. If you run your
+own copy, rewrite it for your server.
+
+A deletion request is one command:
+
+```sh
+npm run data:forget -- <Discord id>
+```
+
+It removes the person from the live record and from everyone's ranking, rewrites every backup in KV
+without them, cleans the local working copy and saved Jev scores, and leaves their id on a do-not-list
+list so a later update cannot add them back. It cannot reach their Discord messages or anything
+TypeSafe AI kept from scoring requests.
 
 ## Setup
 
