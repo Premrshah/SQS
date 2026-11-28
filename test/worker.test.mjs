@@ -281,6 +281,35 @@ test('an entry links to the person\'s Discord profile, except your own and ones 
   assert.doesNotMatch(text, /"42"|users\/42/);
 });
 
+test('a member is sent the first five of their own ranking for the picture, as names and handles', async (t) => {
+  fakeDiscord(t);
+  const person = (id, name, extra = {}) => ({ id, name, discord: name.toLowerCase(), intro: 'x', posted: '2026-11-01', ...extra });
+  const others = ['Ada', 'Ben', 'Cy', 'Dee', 'Eve', 'Fay', 'Gus'].map((name, i) => person(String(100 + i), name, { matches: ['42'] }));
+  const withRanking = (matches, optOut = []) => makeEnv({ DIRECTORY: { get: async () => JSON.stringify({
+    optOut, students: [person('42', 'Maya', { discord: 'mayabuilds', matches }), ...others],
+  }) } });
+  const top5 = async (env, cookies, query = '') => (await (await get(env, '/api/directory' + query, cookies)).json()).top5;
+
+  // Best first; themselves, people who opted out and ids that are not listed are passed over.
+  const env = withRanking(['106', '42', '103', '999', '100', '105', '101', '104', '102'], ['105']);
+  const { cookies } = await signIn(env, 'member'); // Discord id 42
+  const expected = {
+    you: 'mayabuilds',
+    peers: [{ name: 'Gus', discord: 'gus' }, { name: 'Dee', discord: 'dee' }, { name: 'Ada', discord: 'ada' }, { name: 'Ben', discord: 'ben' }, { name: 'Eve', discord: 'eve' }],
+  };
+  assert.deepEqual(await top5(env, cookies), expected);
+  // It is the same five whatever is being searched for or however the list is ordered.
+  assert.deepEqual(await top5(env, cookies, '?sort=az&q=ada'), expected);
+
+  // A ranking of fewer than five makes no picture.
+  const short = withRanking(['100', '101', '102', '103']);
+  assert.equal(await top5(short, (await signIn(short, 'member')).cookies), null);
+
+  // Someone without an entry has no ranking, and so nothing to make one from.
+  const visitor = await signIn(env, 'norole'); // Discord id 44, no entry
+  assert.equal(await top5(env, visitor.cookies), null);
+});
+
 test('a full intro and contact details are fetched one person at a time', async (t) => {
   fakeDiscord(t);
   const long = 'Opening paragraph that is long enough to stand as the excerpt on its own, because it runs comfortably past the minimum length that the cut needs to leave it alone.';

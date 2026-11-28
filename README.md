@@ -9,7 +9,8 @@ intro in full, searchable by subject, with their links and any contact details t
   server and, if you set one, whether they hold a particular role. Nothing is served until that passes.
 - **Starts with you.** A signed-in member sees their own entry first, can add links and contact
   details to it (an entry shows at most six links, and the ones from the introduction stay), and then sees the people they are most likely to want to meet, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
-  is worked out when the directory is updated, and each person only ever gets their own.
+  is worked out when the directory is updated, and each person only ever gets their own. They can save
+  a "Top 5 peers" picture of the first five, drawn in their browser.
 - **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV,
   and the links and contact details members add to their own entries are in a small D1 database.
   This repo holds only the code and a set of fictional demo entries.

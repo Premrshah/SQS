@@ -145,7 +145,7 @@
     #q { font-size: 20px; }
     .status { margin-top: 12px; }
     .sort { margin: 12px 0 0 auto; }
-    .theme { margin-top: 12px; }
+    .tools { flex: 1 0 100%; margin-top: 10px; }
     .entry, #empty { padding-bottom: 32px; }
     .facts, .tags { flex-direction: row; flex-wrap: wrap; gap: 0 14px; }
     .tags { margin-top: 4px; }
@@ -175,7 +175,10 @@
         <button type="button" data-sort="new">Newest</button>
         <button type="button" data-sort="az">A–Z</button>
       </div>
-      <button type="button" id="theme" class="theme"></button>
+      <div class="tools">
+        <button type="button" id="theme" class="theme"></button>
+        <button type="button" id="shot" class="theme" hidden>Screenshot top 5 matches</button>
+      </div>
     </div>
     <div class="main">
       <input id="q" type="search" autocomplete="off" spellcheck="false"
@@ -607,6 +610,7 @@
       if (button.dataset.sort === 'you') button.hidden = !view.canRank;
       button.setAttribute('aria-pressed', String(button.dataset.sort === view.sort));
     });
+    $('shot').hidden = !(view.top5 && view.top5.peers && view.top5.peers.length);
     if ($('q').value !== state.q) $('q').value = state.q;
     // A short list, or a tall screen, may already show the end of what is loaded.
     setTimeout(loadMoreIfNear, 0);
@@ -672,6 +676,105 @@
   });
   if (systemDark.addEventListener) systemDark.addEventListener('change', labelTheme);
   labelTheme();
+
+  // ---------- "Top 5 peers": a picture of the first five people of your own ranking ----------
+
+  // Draws the picture: 1080 by 1350, the site's yellow, names and handles ruled like the register.
+  function drawPeersCard(canvas, data) {
+    var W = 1080, H = 1350, EDGE = 76;
+    var FACE = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext('2d');
+
+    function type(weight, size, tracking) {
+      ctx.font = weight + ' ' + size + 'px ' + FACE;
+      if ('letterSpacing' in ctx) ctx.letterSpacing = (tracking || 0) * size + 'px';
+    }
+    // Sets text no wider than the room it has: first by stepping the size down, then by cutting it short.
+    function fit(text, weight, size, smallest, tracking, room) {
+      type(weight, size, tracking);
+      while (size > smallest && ctx.measureText(text).width > room) { size -= 2; type(weight, size, tracking); }
+      if (ctx.measureText(text).width > room) {
+        while (text.length > 1 && ctx.measureText(text + '…').width > room) text = text.slice(0, -1);
+        text += '…';
+      }
+      return text;
+    }
+    function rule(y, weight) { ctx.fillRect(EDGE, y, W - 2 * EDGE, weight); }
+
+    ctx.fillStyle = '#ffe500';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#0c0c0b';
+    ctx.textBaseline = 'alphabetic';
+
+    // Top line: the catalog on the left, whose list this is on the right.
+    type(700, 34, -0.02);
+    ctx.textAlign = 'left';
+    ctx.fillText('SQS Catalog', EDGE, 118);
+    if (data.you) {
+      ctx.textAlign = 'right';
+      ctx.fillText(fit('@' + data.you, 400, 34, 24, -0.01, 560), W - EDGE, 118);
+      ctx.textAlign = 'left';
+    }
+
+    ctx.fillText(fit('Top 5 peers', 700, 172, 110, -0.05, W - 2 * EDGE), EDGE - 2, 318);
+
+    // The list: a number column and a name column.
+    var top = 372, row = 150, numberColumn = 132, room = W - 2 * EDGE - numberColumn;
+    rule(top, 8);
+    data.peers.slice(0, 5).forEach(function (peer, i) {
+      var y = top + 8 + i * row;
+      if (i) rule(y, 2);
+      type(700, 70, -0.04);
+      ctx.fillText(String(i + 1), EDGE, y + 78);
+      ctx.fillText(fit(peer.name, 700, 70, 44, -0.04, room), EDGE + numberColumn, y + 78);
+      if (peer.discord) ctx.fillText(fit('@' + peer.discord, 400, 34, 24, -0.01, room), EDGE + numberColumn, y + 124);
+    });
+    rule(top + 8 + 5 * row, 8);
+
+    type(700, 46, -0.03);
+    ctx.fillText('sqs.alvinhua.ng', EDGE, H - 84);
+    return canvas;
+  }
+
+  // The picture as a PNG file. Made without waiting for anything, so it can be handed straight to
+  // the browser while it still counts as the reader's own click.
+  function pngFile(canvas, name) {
+    var bytes = atob(canvas.toDataURL('image/png').split(',')[1]);
+    var data = new Uint8Array(bytes.length);
+    for (var i = 0; i < bytes.length; i++) data[i] = bytes.charCodeAt(i);
+    return new File([data], name, { type: 'image/png' });
+  }
+  function download(file) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+  }
+  // On an iPhone or iPad a download lands in Files, out of sight; the share sheet is where
+  // "Save Image" is. Everywhere else the picture is simply downloaded.
+  var onAppleTouch = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  $('shot').addEventListener('click', function () {
+    if (!view || !view.top5) return;
+    var file;
+    try {
+      file = pngFile(drawPeersCard(document.createElement('canvas'), view.top5), 'top-5-peers.png');
+    } catch (e) {
+      $('shot').textContent = 'Could not make the picture in this browser';
+      return;
+    }
+    if (onAppleTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).catch(function (error) {
+        if (!error || error.name !== 'AbortError') download(file);   // closing the sheet is not a failure
+      });
+    } else {
+      download(file);
+    }
+  });
 
   readHash();
   load(true);

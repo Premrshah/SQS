@@ -5,6 +5,7 @@
 // It also checks and merges the links and contact details members add to their own entries.
 
 export const PAGE_SIZE = 20;
+export const TOP_PEERS = 5;   // how many people the "Top 5 peers" picture names
 
 // An intro at least this much longer than its opening is cut, and the rest is fetched on request.
 const EXCERPT_MIN = 140;
@@ -244,6 +245,15 @@ export function listView(doc, viewer, query = {}) {
     matched: found.length,
     subjects: Object.keys(counts).sort((a, b) => a.localeCompare(b)).map((name) => [name, counts[name]]),
     canRank,
+    // The first five people of the viewer's own ranking, for the picture they can save of it:
+    // first names and handles, and their own handle. Only when the ranking has five.
+    top5: ranked.length >= TOP_PEERS ? {
+      you: String(kept[mine].discord || (viewer && viewer.username) || '') || null,
+      peers: ranked.slice(0, TOP_PEERS).map((index) => ({
+        name: String(kept[index].name || ''),
+        discord: kept[index].discord ? String(kept[index].discord) : null,
+      })),
+    } : null,
     listed: mine !== -1,
     sort,
     page,
