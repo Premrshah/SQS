@@ -1,4 +1,4 @@
-// Works out, for every person, who they are most likely to mesh with, using the Jev API
+// Works out, for every person, who they are most likely to want to meet, using the Jev API
 // (TypeSafe AI). The site then shows each signed-in member those people first.
 //
 //   npm run data:mesh                       ranks private/directory.json
@@ -11,7 +11,7 @@
 // "first" and "second". Names, handles, ages, locations, links and contact details are not sent
 // as fields (an intro can of course mention them).
 //
-// Every pair is scored once. Scores are kept in private/ (which git ignores), so later runs only
+// Every pair is scored once. Answers are kept in private/ (which git ignores), so later runs only
 // pay for pairs where somebody is new or has changed their intro.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,33 +20,67 @@ import { basename } from 'node:path';
 const API_URL = process.env.TYPESAFE_API_URL || 'https://api.typesafe.ai/v1/systemone';
 const MODEL = process.env.JEV_MODEL || 'jev-latest';
 const KEEP = 25;        // how many people to rank for each person
-const FLOOR = 0.4;      // pairs scoring below this are not treated as a match at all
-const PARALLEL = 6;     // requests in flight at once
-const RUBRIC = 1;       // bump when the questions below change, so every pair is scored again
+const FLOOR = 0.12;     // below this there is nothing connecting two people, so no ranking at all
+const PARALLEL = 8;     // requests in flight at once
+const RUBRIC = 2;       // bump when the questions below change, so every pair is scored again
 
-// Two separate questions, because Jev judges one dimension at a time. Levels run low to high.
+// Six questions per pair, one thing each, because Jev judges one dimension at a time.
+// Each level describes a situation and carries the worth we give it (0 to 1). Jev returns how
+// likely each level is; a pair's value on a question is the worth of its levels weighted by that.
+//
+// Two of the questions are asked in both directions, because wanting to meet someone is not
+// symmetric: A may be exactly who B is looking for while B is not who A asked for.
+const level = (worth, text) => ({ worth, text });
+const wants = (who, other) => ({
+  instructions: `Whether the ${other} person is someone the ${who} person says they want to meet, hear from or work with.`,
+  levels: [
+    level(0, `The ${who} person does not say what kind of people, topics or help they are looking for.`),
+    level(0, `The ${who} person says who or what they want to hear about, and the ${other} person does not fit it.`),
+    level(0.5, `The ${other} person loosely fits what the ${who} person says they want to hear about.`),
+    level(1, `The ${other} person clearly fits: they do or care about exactly what the ${who} person asks to hear from people about.`),
+  ],
+});
+const helps = (who, other) => ({
+  instructions: `Whether the ${other} person could help with what the ${who} person is trying to build, research or learn.`,
+  levels: [
+    level(0, `Nothing the ${other} person does relates to what the ${who} person is trying to do.`),
+    level(0.3, `The ${other} person has general experience that touches what the ${who} person is trying to do.`),
+    level(0.75, `The ${other} person has direct experience or skills in the specific thing the ${who} person is building, researching or trying to learn.`),
+    level(1, `The ${other} person offers, in their own words, the kind of help, feedback or collaboration the ${who} person asks for.`),
+  ],
+});
 const QUESTIONS = {
-  interests: {
-    type: 'score',
-    instructions: 'How close the interests of the first person and the second person are.',
-    criteria: [
-      'Their interests have nothing in common.',
-      'Their interests sit in the same broad area, such as both scientific or both creative, but concern different subjects.',
-      'They share a subject or field, though they work on different things within it.',
-      'They are drawn to the same specific topic or the same kind of project.',
+  // How specific the overlap is. A shared interest in AI or startups says almost nothing in a
+  // group where most people have it, so it sits near the bottom on purpose.
+  topic: {
+    instructions: 'How specific the overlap is between what the first person and the second person work on or care about.',
+    levels: [
+      level(0, 'Nothing they mention overlaps.'),
+      level(0.1, 'They only share something very common among young builders, such as an interest in AI, startups, coding or building things in general.'),
+      level(0.4, 'They work in the same broad field, such as both in robotics or both in biology, but on unrelated problems.'),
+      level(0.75, 'They work on related problems in the same field, so each would understand the details of the other\'s work.'),
+      level(1, 'They are working on, or absorbed by, the same narrow topic, technique or kind of product.'),
     ],
   },
-  exchange: {
-    type: 'score',
-    instructions: 'Whether one of the two people is looking for something that the other one offers or does.',
-    criteria: [
-      'Neither mentions wanting or offering anything the other could help with.',
-      'One of them could plausibly help with something the other mentions, though nobody asks for it.',
-      'One of them asks for something specific, such as feedback, collaborators or advice, that the other explicitly offers or clearly does.',
+  firstWants: wants('first', 'second'),
+  secondWants: wants('second', 'first'),
+  firstHelped: helps('first', 'second'),
+  secondHelped: helps('second', 'first'),
+  // Something outside their projects that would make talking easy.
+  ground: {
+    instructions: 'Whether they share a pastime outside their projects, such as a sport, an instrument, a game or a hobby.',
+    levels: [
+      level(0, 'They mention no pastime or personal interest in common.'),
+      level(0.4, 'They mention loosely similar pastimes, such as both playing some sport or both liking music.'),
+      level(1, 'They mention the same specific pastime, such as the same sport, the same instrument or the same game.'),
     ],
   },
 };
-const WEIGHTS = { interests: 0.65, exchange: 0.35 };
+
+// How much each answer counts when ranking people for one member ("me"). What I asked for and
+// how specific our overlap is count most; being who the other person asked for counts too,
+// because an introduction works best when both sides want it.
+const WEIGHTS = { topic: 0.32, iWant: 0.24, theyWant: 0.12, helpsMe: 0.16, iHelp: 0.08, ground: 0.08 };
 
 // ---------- setup ----------
 
@@ -59,7 +93,7 @@ if (existsSync('.env')) {
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const file = args.find((arg) => !arg.startsWith('--')) || 'private/directory.json';
-// Scores are kept per ranked file, so ranking the demo data never discards the real scores.
+// Answers are kept per ranked file, so ranking the demo data never discards the real ones.
 const CACHE_FILE = file === 'private/directory.json' ? 'private/mesh-scores.json' : `private/mesh-scores.${basename(file, '.json')}.json`;
 
 let directory;
@@ -76,7 +110,7 @@ let cache = {};
 try {
   cache = JSON.parse(readFileSync(CACHE_FILE, 'utf8'));
 } catch {
-  // No scores kept yet.
+  // Nothing kept yet.
 }
 
 const profile = (person) => ({ subjects: person.subjects || [], intro: String(person.intro || '') });
@@ -84,7 +118,7 @@ const pairKey = (a, b) => `${a.id}|${b.id}`;
 const fingerprint = (a, b) =>
   createHash('sha256').update(JSON.stringify([RUBRIC, profile(a), profile(b)])).digest('hex').slice(0, 16);
 
-// Every unordered pair once, always with the smaller id first so the cache key is stable.
+// Every unordered pair once, always with the smaller id as "first" so the saved answer is stable.
 const pairs = [];
 for (let i = 0; i < people.length; i++) {
   for (let j = i + 1; j < people.length; j++) {
@@ -101,16 +135,16 @@ if (todo.length && !process.env.TYPESAFE_API_KEY) {
   process.exit(1);
 }
 
-// ---------- scoring ----------
+// ---------- asking Jev ----------
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const questions = Object.fromEntries(Object.entries(QUESTIONS).map(([name, q]) => [
+  name, { type: 'score', instructions: q.instructions, criteria: q.levels.map((l) => l.text) },
+]));
+let tokens = 0;
 
-async function scorePair(pair) {
-  const body = JSON.stringify({
-    model: MODEL,
-    state: { first: profile(pair.a), second: profile(pair.b) },
-    questions: QUESTIONS,
-  });
+async function askAbout(pair) {
+  const body = JSON.stringify({ model: MODEL, state: { first: profile(pair.a), second: profile(pair.b) }, questions });
   for (let attempt = 1; ; attempt++) {
     let response;
     try {
@@ -134,15 +168,27 @@ async function scorePair(pair) {
     if (!response.ok) {
       throw new Error(`Jev answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
     }
-    const answers = (await response.json()).answers || {};
-    let total = 0;
-    for (const [name, question] of Object.entries(QUESTIONS)) {
-      const raw = answers[name] && answers[name].score;
-      if (typeof raw !== 'number' || Number.isNaN(raw)) throw new Error(`Jev's answer has no score for "${name}".`);
-      // A score is a position on the rubric, 0 to (levels - 1). Bring it to 0..1 before weighting.
-      total += WEIGHTS[name] * Math.min(1, Math.max(0, raw / (question.criteria.length - 1)));
+    const reply = await response.json();
+    tokens += (reply.usage && reply.usage.input_tokens) || 0;
+    const answers = reply.answers || {};
+    const values = {};
+    for (const [name, q] of Object.entries(QUESTIONS)) {
+      const answer = answers[name];
+      if (!answer || typeof answer.score !== 'number') throw new Error(`Jev's answer has nothing for "${name}".`);
+      const likely = answer.probabilities;
+      let value;
+      if (likely && Object.keys(likely).length) {
+        // The worth of each level, weighted by how likely Jev thinks that level is.
+        value = q.levels.reduce((sum, l, i) => sum + l.worth * (Number(likely[i]) || 0), 0);
+      } else {
+        // No breakdown: read the worth off the returned position on the scale.
+        const at = Math.min(q.levels.length - 1, Math.max(0, answer.score));
+        const low = Math.floor(at), high = Math.ceil(at);
+        value = q.levels[low].worth + (q.levels[high].worth - q.levels[low].worth) * (at - low);
+      }
+      values[name] = Math.round(Math.min(1, Math.max(0, value)) * 1000) / 1000;
     }
-    return Math.round(total * 1000) / 1000;
+    return values;
   }
 }
 
@@ -157,13 +203,13 @@ async function worker() {
   while (todo.length && !failure) {
     const pair = todo.shift();
     try {
-      cache[pair.key] = { print: pair.print, score: await scorePair(pair) };
+      cache[pair.key] = { print: pair.print, ...(await askAbout(pair)) };
     } catch (error) {
       failure = error;
       return;
     }
     done++;
-    if (done % 50 === 0) {
+    if (done % 200 === 0) {
       saveCache();
       console.log(`  ${done} scored, ${todo.length} to go`);
     }
@@ -172,26 +218,38 @@ async function worker() {
 await Promise.all(Array.from({ length: PARALLEL }, worker));
 if (done) saveCache();
 if (failure) {
-  console.error(`Stopped after ${done} pairs: ${failure.message}\nNothing was written to ${file}. Scores so far are kept, so a rerun picks up where this stopped.`);
+  console.error(`Stopped after ${done} pairs: ${failure.message}\nNothing was written to ${file}. Answers so far are kept, so a rerun picks up where this stopped.`);
   process.exit(1);
 }
 
 // ---------- ranking ----------
 
-// Drop cached scores for pairs that no longer exist, then give each person their ranking.
+// Drop saved answers for pairs that no longer exist, then give each person their ranking.
 const current = new Set(pairs.map((pair) => pair.key));
 for (const key of Object.keys(cache)) if (!current.has(key)) delete cache[key];
 if (pairs.length) saveCache();
 
-const scoreOf = (a, b) => (a.id < b.id ? cache[pairKey(a, b)] : cache[pairKey(b, a)]).score;
+// How much "me" is likely to want to meet "other". The saved answer calls the smaller id "first".
+function pull(me, other) {
+  const meFirst = me.id < other.id;
+  const saved = cache[meFirst ? pairKey(me, other) : pairKey(other, me)];
+  const iWant = meFirst ? saved.firstWants : saved.secondWants;
+  const theyWant = meFirst ? saved.secondWants : saved.firstWants;
+  const helpsMe = meFirst ? saved.firstHelped : saved.secondHelped;
+  const iHelp = meFirst ? saved.secondHelped : saved.firstHelped;
+  return WEIGHTS.topic * saved.topic + WEIGHTS.iWant * iWant + WEIGHTS.theyWant * theyWant +
+    WEIGHTS.helpsMe * helpsMe + WEIGHTS.iHelp * iHelp + WEIGHTS.ground * saved.ground;
+}
+
 let withMatches = 0;
 for (const person of people) {
-  person.matches = people
-    .filter((other) => other !== person && scoreOf(person, other) >= FLOOR)
-    .sort((x, y) => scoreOf(person, y) - scoreOf(person, x) || (x.id < y.id ? -1 : 1))
+  const scored = people.filter((other) => other !== person).map((other) => ({ other, value: pull(person, other) }));
+  person.matches = scored
+    .filter((entry) => entry.value >= FLOOR)
+    .sort((x, y) => y.value - x.value || (x.other.id < y.other.id ? -1 : 1))
     .slice(0, KEEP)
-    .map((other) => other.id);
+    .map((entry) => entry.other.id);
   if (person.matches.length) withMatches++;
 }
 writeFileSync(file, JSON.stringify(directory, null, 2) + '\n');
-console.log(`Scored ${done} pairs. ${withMatches} of ${people.length} people now have a ranking, written to ${file}.`);
+console.log(`Scored ${done} pairs${tokens ? ` using ${tokens.toLocaleString('en-US')} input tokens` : ''}. ${withMatches} of ${people.length} people now have a ranking, written to ${file}.`);
