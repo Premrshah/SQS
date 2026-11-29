@@ -140,6 +140,7 @@ function fakeDb() {
           return { success: true, meta: { changes } };
         },
         async all() {
+          if (sql.includes('FROM catalog_messages') || sql.includes('FROM profile_updates')) return { results: [] };
           if (sql.startsWith('PRAGMA table_info')) {
             return { results: ['member_id', 'links', 'contact', 'revision'].map((name) => ({ name })) };
           }
@@ -993,4 +994,108 @@ test('additions need somewhere to be kept, a real entry, and survive bad stored 
   t.mock.method(console, 'error', () => {});
   const fourth = await signIn(failing, 'member');
   assert.equal((await get(failing, '/api/directory', fourth.cookies)).status, 200);
+});
+
+const sqlite = await import('node:sqlite').catch(() => null);
+
+// Run the SQL used by the Worker against SQLite, the storage engine behind D1.
+function memoryDatabase(t) {
+  const db = new sqlite.DatabaseSync(':memory:');
+  t.after(() => db.close());
+  return { prepare(sql) {
+    const statement = db.prepare(sql);
+    let bindings = [];
+    return {
+      bind(...values) { bindings = values; return this; },
+      async all() { return { results: statement.all(...bindings) }; },
+      async first() { return statement.get(...bindings) || null; },
+      async run() { return { meta: { changes: statement.run(...bindings).changes } }; },
+    };
+  } };
+}
+
+test('progress updates retain posting order and survive retries and directory refreshes', { skip: !sqlite }, async t => {
+  fakeDiscord(t);
+  let text = TWO_PEOPLE;
+  const env = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => text } });
+  const { cookies } = await signIn(env, 'member');
+  const viewer = (await signIn(env, 'norole')).cookies;
+  const path = '/api/me/updates';
+  const body = { text: '  First note.\nSecond line. ', requestId: crypto.randomUUID(), memberId: '7', day: '1/1/90' };
+  assert.equal((await post(env, path, body)).status, 401);
+  assert.equal((await post(env, path, body, viewer)).status, 403);
+  assert.equal((await post(env, path, { ...body, text: '   ' }, cookies)).status, 400);
+  assert.equal((await post(env, path, { ...body, text: 'x'.repeat(4001) }, cookies)).status, 400);
+  for (const request of [body, body, { text: 'Last note', requestId: crypto.randomUUID() }]) {
+    assert.equal((await post(env, path, request, cookies)).status, 200);
+  }
+  const refreshed = JSON.parse(text);
+  refreshed.students.find(s => s.id === '42').intro = 'Refreshed from Discord';
+  text = JSON.stringify(refreshed);
+  const listing = await (await get(env, '/api/directory', viewer)).json();
+  const entry = listing.entries.find(e => e.updateDates);
+  assert.equal(entry.name, 'Maya');
+  assert.equal(entry.updateDates.length, 2);
+  assert.match(entry.updateDates[0], /^\d{1,2}\/\d{1,2}\/\d{2}$/);
+  assert.notEqual(entry.updateDates[0], body.day);
+  assert.ok(!JSON.stringify(listing).includes('Last note'));
+  const detail = await (await get(env, '/api/entry?key=' + entry.key + '&v=' + listing.version, viewer)).json();
+  assert.equal(detail.intro, 'Refreshed from Discord');
+  assert.deepEqual(detail.updates.map(u => u.body), ['First note.\nSecond line.', 'Last note']);
+});
+
+test('a selected introduction is published once, grouped by author and restricted to the configured account and channel', { skip: !sqlite }, async t => {
+  const operator = '10000000000000001', author = '10000000000000002', channel = '10000000000000003';
+  const { publicKey, privateKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const env = makeEnv({ DB: memoryDatabase(t), CATALOG_IMPORTER_ID: operator,
+    DISCORD_PUBLIC_KEY: Buffer.from(await crypto.subtle.exportKey('raw', publicKey)).toString('hex'),
+    DIRECTORY: { get: async () => JSON.stringify({ students: [], optOut: [], source: { channelUrl: 'https://discord.com/channels/' + GUILD + '/' + channel } }) },
+  });
+  const target = '10000000000000004';
+  const msg = { id: target, channel_id: channel, type: 0, author: { id: author, username: 'fictional', global_name: 'Fictional' },
+    content: 'I like ceramics.', timestamp: '2026-07-01T00:00:00Z' };
+  const action = { application_id: env.DISCORD_CLIENT_ID, type: 2, token: 'fixture', guild_id: GUILD, channel_id: channel,
+    authorizing_integration_owners: { '1': operator }, member: { user: { id: operator }, roles: [] },
+    data: { name: 'Save to catalog', type: 3, target_id: target, resolved: { messages: { [target]: msg } } },
+  };
+  fakeDiscord(t);
+  const viewer = (await signIn(env, 'member')).cookies;
+  const replies = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, 'https://discord.com/api/v10/webhooks/client-id/fixture/messages/@original');
+    replies.push(JSON.parse(init.body).content);
+    return new Response('{}');
+  });
+  async function sendAction(data) {
+    const raw = JSON.stringify(data);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = await crypto.subtle.sign('Ed25519', privateKey, new TextEncoder().encode(timestamp + raw));
+    const pending = [];
+    const response = await worker.fetch(new Request(ORIGIN + '/discord/interactions', { method: 'POST', body: raw,
+      headers: { 'X-Signature-Ed25519': Buffer.from(signature).toString('hex'), 'X-Signature-Timestamp': timestamp },
+    }), env, { waitUntil(task) { pending.push(task); } });
+    await Promise.all(pending);
+    return response.json();
+  }
+  assert.equal((await post(env, '/discord/interactions', action)).status, 401);
+  assert.deepEqual(await sendAction({ type: 1, application_id: env.DISCORD_CLIENT_ID }), { type: 1 });
+  assert.equal((await sendAction({ ...action, member: { user: { id: author } } })).type, 4);
+  await sendAction({ ...action, channel_id: 'elsewhere' });
+  assert.match(replies.pop(), /introductions channel/);
+  assert.deepEqual(await sendAction(action), { type: 5, data: { flags: 64 } });
+  assert.equal(replies.pop(), 'Saved to catalog.');
+  await sendAction(action);
+  assert.equal(replies.pop(), 'Already in the catalog.');
+  const next = '10000000000000005';
+  const second = { ...msg, id: next, content: 'I also sculpt.', timestamp: '2026-07-02T00:00:00Z' };
+  await sendAction({ ...action, data: { ...action.data, target_id: next, resolved: { messages: { [next]: second } } } });
+  const list = await (await get(env, '/api/directory?q=sculpt', viewer)).json();
+  assert.equal(list.total, 1);
+  assert.equal(list.entries[0].excerpt, msg.content + '\n\n' + second.content);
+  assert.equal(list.entries[0].introUrl, 'https://discord.com/channels/' + GUILD + '/' + channel + '/' + target);
+  await env.DB.prepare('INSERT INTO catalog_omissions(member_id) VALUES (?)').bind(author).run();
+  await env.DB.prepare('DELETE FROM catalog_messages WHERE member_id = ?').bind(author).run();
+  await sendAction(action);
+  assert.equal(replies.pop(), 'This entry is unavailable.');
+  assert.equal((await (await get(env, '/api/directory', viewer)).json()).total, 0);
 });

@@ -124,6 +124,25 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and No
 To run it locally, copy `.dev.vars.example` to `.dev.vars`, fill it in, and run `npm run dev`
 (<http://localhost:8787>).
 
+## Save an introduction from Discord
+
+Enable User Install with the `applications.commands` scope on the existing Discord application.
+Set `DISCORD_PUBLIC_KEY` (General Information) and `CATALOG_IMPORTER_ID` (the operator’s Discord user ID)
+as Worker secrets. Deploy the Worker, then set the application’s Interactions Endpoint URL to
+`https://<your-site>/discord/interactions`. Discord checks the signed endpoint when you save it.
+Register the command with `node --env-file=.dev.vars scripts/register-command.mjs`. Open the printed
+account-install link. In the configured introductions channel, open a message’s Apps menu and select
+**Save to catalog**. An ephemeral reply confirms whether the message was saved. Only the configured
+operator can save. Selected texts are searchable in the catalog and grouped by author. Bulk imports
+control curated fields, subject tags and peer rankings.
+
+## Profile updates
+
+Members can choose **Add update** on their own entry. The date index sits above the introduction.
+Expanding the entry shows its numbered updates in posting order. Updates live in D1 and survive
+bulk imports. Their dates use Pacific time. The deletion command removes both selected messages and
+profile updates.
+
 ## Updating the directory
 
 ```sh

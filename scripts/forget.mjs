@@ -15,6 +15,7 @@
 // Anthropic) kept while it was processing their intro. It says so when it finishes.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { catalogSchema } from '../catalog-storage.js';
 import { acquireMaintenanceLock } from './maintenance-lock.mjs';
 
 const args = process.argv.slice(2);
@@ -89,9 +90,20 @@ if (existsSync(localFile)) {
   }
 }
 
+function d1(sql) {
+  const result = execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--json', '--command', sql], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+  });
+  return JSON.parse(result).at(-1).results;
+}
+const sqlText = value => "'" + value.replaceAll("'", "''") + "'";
+
 // A handle is turned into ids by looking at every copy. If it has belonged to more than one
 // Discord id, stop: the id is what identifies a person, and guessing would delete the wrong one.
 if (handle) {
+  d1(catalogSchema.join('; '));
+  const saved = d1('SELECT DISTINCT member_id FROM catalog_messages WHERE username = ' + sqlText(handle) + ' COLLATE NOCASE');
+  for (const row of saved) ids.add(row.member_id);
   for (const doc of [live, local, ...backups.map((backup) => backup.doc)]) {
     for (const student of (doc && doc.students) || []) if (student && matchesHandle(student)) ids.add(student.id);
   }
@@ -132,32 +144,24 @@ for (const backup of backups) {
 }
 report.push(`Backups in KV: ${backups.length} checked, ${cleaned} rewritten without them.`);
 
-// What they added themselves lives in D1, one row per member.
-let additions = 'nothing there';
-for (const id of ids) {
-  // The id goes into a command, so only the shapes an id can have are let through.
-  if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
-  try {
-    execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--command', `DELETE FROM additions WHERE member_id = '${id}'`], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
-    });
-    const checked = execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--json', '--command', `SELECT COUNT(*) AS count FROM additions WHERE member_id = '${id}'`], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
-    });
-    const result = JSON.parse(checked);
-    const count = Number(result && result[0] && result[0].results && result[0].results[0] && result[0].results[0].count);
-    if (count !== 0) throw new Error(`D1 still has ${count} row(s) for ${id}`);
-    additions = 'removed';
-  } catch (error) {
-    const text = String(error.stderr) + String(error.stdout);
-    if (/no such table/i.test(text)) additions = 'nobody has added anything yet';
-    else {
-      additions = 'COULD NOT BE CHECKED: ' + (text.split('\n').find((line) => /error/i.test(line)) || error.message).trim().slice(0, 160);
-      failures.push(`D1: ${additions}`);
+// Block new writes before removing selected messages and posts, including in-flight requests
+// from a Worker that still has an older copy of the KV directory.
+try {
+  d1(catalogSchema.join('; '));
+  for (const id of ids) {
+    const value = sqlText(id);
+    d1('INSERT OR IGNORE INTO catalog_omissions(member_id) VALUES (' + value + ')');
+    const tables = d1("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('additions','profile_updates','catalog_messages')");
+    for (const { name } of tables) {
+      d1('DELETE FROM ' + name + ' WHERE member_id = ' + value);
+      const [check] = d1('SELECT COUNT(*) AS remaining FROM ' + name + ' WHERE member_id = ' + value);
+      if (check.remaining !== 0) throw new Error('D1 removal could not be verified in ' + name);
     }
   }
+  report.push('Selected introductions, profile updates and member additions removed from D1.');
+} catch {
+  failures.push('D1 deletion could not be verified. Rerun the command with the Discord ID.');
 }
-report.push(`Their own added links and contact details (D1): ${additions}.`);
 
 if (local && scrub(local)) {
   writeFileSync(localFile, JSON.stringify(local, null, 2) + '\n');

@@ -6,6 +6,9 @@
 
 import { cleanAdditions, detailView, listView, ownEntryId, ownIntroLinks, ownSummary, versionOf } from './public-view.js';
 
+import { appendUpdate, catalogSchema, includeMessages, updateDates, updatesFor } from './catalog-storage.js';
+import { discordCommand } from './discord-command.js';
+
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
 const SESSION_SECONDS = 24 * 60 * 60; // Membership and role are re-checked when this runs out.
@@ -13,10 +16,10 @@ const DISCORD_API = 'https://discord.com/api/v10';
 const REQUIRED = ['DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET', 'DISCORD_GUILD_ID', 'SESSION_SECRET'];
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     let response;
     try {
-      response = await route(request, env);
+      response = await route(request, env, ctx);
     } catch (error) {
       console.error(error);
       response = new Response('Something went wrong.', { status: 500 });
@@ -25,7 +28,7 @@ export default {
   },
 };
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const missing = REQUIRED.filter((name) => !env[name]);
   if (missing.length || String(env.SESSION_SECRET).length < 32) {
     const problem = missing.length ? `missing ${missing.join(', ')}` : 'SESSION_SECRET is shorter than 32 characters';
@@ -33,9 +36,10 @@ async function route(request, env) {
   }
   const url = new URL(request.url);
   // Everything is read-only except saving additions and deliberately ending a session.
-  const saving = request.method === 'POST' && url.pathname === '/api/me';
+  const saving = request.method === 'POST' && ['/api/me', '/api/me/updates'].includes(url.pathname);
   const loggingOut = request.method === 'POST' && url.pathname === '/auth/logout';
-  if (request.method !== 'GET' && !saving && !loggingOut) return new Response('Method not allowed.', { status: 405 });
+  const interaction = request.method === 'POST' && url.pathname === '/discord/interactions';
+  if (request.method !== 'GET' && !saving && !loggingOut && !interaction) return new Response('Method not allowed.', { status: 405 });
 
   // Discord accepts only the exact redirect address registered for the app, so every local
   // alias is sent to the one name that gets registered: localhost.
@@ -60,6 +64,10 @@ async function route(request, env) {
       return entry(request, env);
     case '/api/me':
       return saving ? saveMine(request, env) : new Response('Method not allowed.', { status: 405 });
+    case '/api/me/updates':
+      return saving ? postUpdate(request, env) : new Response(null, { status: 405 });
+    case '/discord/interactions':
+      return interaction ? discordCommand(request, env, baseDirectory, database, limitedText, ctx) : new Response(null, { status: 405 });
     case '/privacy':
       // Readable without signing in, so people can see it before they do.
       return page(request, env, '/privacy.html');
@@ -130,13 +138,25 @@ async function allow(request, env, limiter, what) {
 // from the text on every request, so an update or a removal is picked up at once.
 let parsed = { version: null, doc: null };
 
-async function storedDirectory(request, env) {
+async function baseDirectory(request, env) {
   let text = await env.DIRECTORY.get('directory');
   // Nothing synced yet: fall back to the fictional demo entries.
   if (!text) text = await (await env.ASSETS.fetch(new URL('/demo.json', request.url))).text();
   const version = versionOf(text);
   if (parsed.version !== version) parsed = { version, doc: JSON.parse(text) };
   return parsed;
+}
+
+async function storedDirectory(request, env) {
+  const base = await baseDirectory(request, env);
+  if (!env.DB || base.doc.demo) return base;
+  const db = await database(env);
+  const { results } = await db.prepare('SELECT * FROM catalog_messages ORDER BY posted, message_id').all();
+  if (!results.length) return base;
+  return {
+    version: base.version + '-' + versionOf(JSON.stringify(results)),
+    doc: includeMessages(base.doc, results),
+  };
 }
 
 // ---------- what members add to their own entries ----------
@@ -161,6 +181,7 @@ async function database(env) {
           if (!/duplicate column/i.test(String(error && error.message))) throw error;
         }
       }
+      for (const sql of catalogSchema) await env.DB.prepare(sql).run();
       await env.DB.prepare('CREATE TABLE IF NOT EXISTS revoked_sessions (session_id TEXT PRIMARY KEY, expires INTEGER NOT NULL)').run();
     })();
     readyDatabases.set(env.DB, ready);
@@ -207,7 +228,17 @@ async function directory(request, env) {
   const additions = await additionsFor(env, list.memberIds);
   // A member can add to their entry only if they have one of their own and there is somewhere to keep it.
   const canEdit = Boolean(env.DB && ownEntryId(doc, viewer));
-  return json({ version, canEdit, ...list.build(additions) });
+  const page = list.build(additions);
+  const dates = await updateDates(env.DB, list.memberIds).catch(() => {
+    console.error('Could not load progress update dates.');
+    return null;
+  });
+  page.entries.forEach((person, i) => {
+    if (!dates) { person.more = true; return; }
+    const days = dates.get(list.memberIds[i]);
+    if (days?.length) person.updateDates = days;
+  });
+  return json({ version, canEdit, ...page });
 }
 
 // One person's full intro and contact details, on request and counted separately.
@@ -223,7 +254,10 @@ async function entry(request, env) {
   const detail = detailView(doc, viewer, Number(key));
   if (!detail) return json({ error: 'not_found' }, 404);
   const additions = await additionsFor(env, [detail.memberId]);
-  return json(detail.build(additions.get(detail.memberId)));
+  const response = detail.build(additions.get(detail.memberId));
+  const updates = await updatesFor(env.DB, detail.memberId);
+  if (updates.length) response.updates = updates;
+  return json(response);
 }
 
 // A member replaces the links and contact details they added to their own entry. The body is the
@@ -276,6 +310,21 @@ async function saveMine(request, env) {
     return json({ error: 'stale', message: 'Your entry changed in another tab. The latest version has been reloaded.' }, 409);
   }
   return json(ownSummary(doc, viewer, checked.value, nextRevision));
+}
+
+async function postUpdate(request, env) {
+  const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
+  if (refusal) return refusal;
+  if (!env.DB) return json({ message: 'Posting is unavailable.' }, 503);
+  const { doc } = await storedDirectory(request, env);
+  const memberId = ownEntryId(doc, viewer);
+  if (!memberId) return json({ message: 'You need a catalog entry to post an update.' }, 403);
+  const raw = await limitedText(request, 24 * 1024);
+  if (raw === null) return json({ message: 'This update is too long.' }, 413);
+  let post;
+  try { post = JSON.parse(raw); } catch { return json({ message: 'Could not read that update.' }, 400); }
+  const { status, ...result } = await appendUpdate(env.DB, memberId, post);
+  return json(result, status);
 }
 
 function json(data, status = 200, headers = {}) {

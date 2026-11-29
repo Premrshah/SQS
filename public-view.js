@@ -219,7 +219,7 @@ export function listView(doc, viewer, query = {}) {
     if (terms.length) {
       // Contact details are deliberately left out: searching must not reveal who has which address.
       const everything = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
-        student.intro, linksOf(student).map((link) => link.label).join(' '), badgeOf(student)].join(' '));
+        fullIntro(student), linksOf(student).map((link) => link.label).join(' '), badgeOf(student)].join(' '));
       if (!terms.every((term) => everything.includes(term))) return;
     }
     found.push(index);
@@ -272,8 +272,12 @@ export function listView(doc, viewer, query = {}) {
   };
 }
 
+function fullIntro(student) {
+  return [student.intro, student.selectedIntro].filter(Boolean).join('\n\n').trim();
+}
+
 function summary(student, index, channelUrl, terms, isViewer, added, editRevision) {
-  const intro = String(student.intro || '').trim();
+  const intro = fullIntro(student);
   const cut = excerptOf(intro);
   const shown = cut ? cut.text : intro;
   const links = mergeLinks(linksOf(student), added.links);
@@ -312,7 +316,7 @@ export function detailView(doc, viewer, key) {
   return {
     memberId: student.id,   // for the server only
     build(extra) {
-      return { intro: String(student.intro || '').trim(), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
+      return { intro: fullIntro(student), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
     },
   };
 }

@@ -1,0 +1,70 @@
+const idPattern = /^\d{15,20}$/;
+const reply = content => Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } });
+const bytes = hex => Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+
+export async function discordCommand(request, env, readDirectory, database, limitedText, ctx) {
+  const publicKey = env.DISCORD_PUBLIC_KEY || '';
+  if (!/^[0-9a-f]{64}$/i.test(publicKey)) return new Response('Command unavailable.', { status: 503 });
+  const signature = request.headers.get('X-Signature-Ed25519') || '';
+  const timestamp = request.headers.get('X-Signature-Timestamp') || '';
+  if (!/^[0-9a-f]{128}$/i.test(signature) || !/^\d{10}$/.test(timestamp)
+      || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return new Response(null, { status: 401 });
+  const raw = await limitedText(request, 128 * 1024);
+  if (raw == null) return new Response(null, { status: 413 });
+  const key = await crypto.subtle.importKey('raw', bytes(publicKey), { name: 'Ed25519' }, false, ['verify']);
+  if (!await crypto.subtle.verify('Ed25519', key, bytes(signature), new TextEncoder().encode(timestamp + raw))) {
+    return new Response(null, { status: 401 });
+  }
+
+  let action;
+  try { action = JSON.parse(raw); } catch { return new Response(null, { status: 400 }); }
+  if (action?.application_id !== env.DISCORD_CLIENT_ID) return new Response(null, { status: 403 });
+  if (action.type === 1) return Response.json({ type: 1 });
+  if (action.type !== 2 || action.data?.type !== 3 || action.data.name !== 'Save to catalog') {
+    return reply('Unknown catalog command.');
+  }
+  const operator = env.CATALOG_IMPORTER_ID;
+  if (!idPattern.test(operator || '') || action.member?.user?.id !== operator
+      || action.authorizing_integration_owners?.['1'] !== operator || action.guild_id !== env.DISCORD_GUILD_ID
+      || action.member.pending || (env.DISCORD_ROLE_ID && !action.member.roles?.includes(env.DISCORD_ROLE_ID))) {
+    return reply('This command is available to the catalog operator in the SQS server.');
+  }
+  // Acknowledge before querying storage. Discord gives interactions three seconds.
+  ctx.waitUntil((async () => {
+    let message;
+    try {
+      message = await saveSelection(request, env, action, readDirectory, database);
+    } catch {
+      message = 'Could not save this introduction. Try again.';
+    }
+    const endpoint = 'https://discord.com/api/v10/webhooks/' + action.application_id + '/'
+      + encodeURIComponent(action.token) + '/messages/@original';
+    const result = await fetch(endpoint, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }) });
+    if (!result.ok) console.error('Could not deliver the catalog command result:', result.status);
+  })());
+  return Response.json({ type: 5, data: { flags: 64 } });
+}
+
+async function saveSelection(request, env, action, readDirectory, database) {
+  const { doc } = await readDirectory(request, env);
+  const channel = 'https://discord.com/channels/' + action.guild_id + '/' + action.channel_id;
+  if (doc.demo || doc.source?.channelUrl?.replace(/\/$/, '') !== channel) return 'Use this command in the introductions channel.';
+  const target = action.data.target_id;
+  const m = action.data.resolved?.messages?.[target];
+  if (!idPattern.test(target || '') || m?.id !== target || m.channel_id !== action.channel_id
+      || !idPattern.test(m.author?.id || '') || m.author.bot || m.webhook_id || ![0, 19].includes(m.type)
+      || !m.author.username || !m.content?.trim() || m.content.length > 4000 || !Number.isFinite(Date.parse(m.timestamp))) {
+    return 'Choose a member’s text introduction.';
+  }
+  if (doc.optOut?.includes(m.author.id) || doc.optOut?.includes(m.author.username)) return 'This entry is unavailable.';
+  if (doc.students.some(s => s.messageIds?.includes(target))) return 'Already in the catalog.';
+  const db = await database(env);
+  const result = await db.prepare(`INSERT INTO catalog_messages (message_id, member_id, username, name, intro, posted)
+    SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM catalog_omissions WHERE member_id = ?)
+    ON CONFLICT(message_id) DO NOTHING`)
+    .bind(target, m.author.id, m.author.username, m.author.global_name || m.author.username, m.content, m.timestamp, m.author.id).run();
+  if (result.meta.changes) return 'Saved to catalog.';
+  const exists = await db.prepare('SELECT message_id FROM catalog_messages WHERE message_id = ?').bind(target).first();
+  return exists ? 'Already in the catalog.' : 'This entry is unavailable.';
+}

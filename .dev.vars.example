@@ -4,3 +4,6 @@ DISCORD_CLIENT_ID=
 DISCORD_CLIENT_SECRET=
 # Any random string of 32+ characters, for example: openssl rand -hex 32
 SESSION_SECRET=
+# For the account-installed Save to catalog command.
+DISCORD_PUBLIC_KEY=
+CATALOG_IMPORTER_ID=
