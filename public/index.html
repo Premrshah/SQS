@@ -127,6 +127,7 @@
 
   /* Adding links and contact details to your own entry. */
   .mine { max-width: 66ch; margin-top: 16px; font-size: 15px; }
+  .mine.closed { display: inline-block; margin-right: 20px; }
   .mine button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   .mine-note { margin: 10px 0 8px; font-size: 14px; color: var(--quiet); }
   .mine ul { margin: 0 0 6px; padding: 0; list-style: none; }
@@ -496,12 +497,14 @@
       frag.append(highlight(text.slice(at), terms));
       return frag;
     }
-    // Under the name: only what is actually shown there, with "Remove" beside it on your own entry.
+    // Under the name: only what is actually shown there.
     function fact(kind, shown) {
       if (!shown) return;
       var line = el('span');
       line.append(shown);
-      if (removable.indexOf(kind) !== -1) {
+      // Removing is offered on the words in the intro. Only a fact that has no words there gets a button here.
+      var inIntro = (person.marks || []).some(function (mark) { return mark.kind === kind; });
+      if (removable.indexOf(kind) !== -1 && !inIntro) {
         var button = el('button', 'hide', 'Remove');
         button.type = 'button';
         button.setAttribute('aria-label', 'Remove my ' + nameOf[kind]);
@@ -552,6 +555,7 @@
         mine.querySelector('.mine-toggle').focus({ preventScroll: true });
       });
       mine.append(toggle);
+      mine.classList.toggle('closed', !editing);
       if (!editing) return;
 
       var room = person.linkRoom || 0;
@@ -664,6 +668,7 @@
       composer.replaceChildren();
       composer.hidden = !(person.you && view.canEdit);
       if (composer.hidden) return;
+      composer.classList.toggle('closed', !draftUpdate);
       if (!draftUpdate) {
         var add = el('button', '', 'Add update');
         add.type = 'button';
