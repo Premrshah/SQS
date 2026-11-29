@@ -200,14 +200,17 @@ saved messages rather than leave unmarked text standing.
 `data:mesh` asks Jev six things about each pair of people: how specific the overlap in their interests
 is, whether each is someone the other says they want to meet (asked in both directions), whether each
 could help with what the other is doing (both directions), and whether they share a pastime. A
-person's ranking weights what they asked for and the specific overlap most. It
+person's ranking weights what they asked for and the specific overlap most. A pair can gain up to
+8 points on a 100-point scale when one person can help the other across different topics.
+When both entries have the Academy Staff badge, their final score is halved so organizers see
+more people outside their team. The badge is used locally. The scoring request
 sends the pair's subject tags and intro text to TypeSafe AI and nothing else. Each pair is scored
 once, so a first run on N people makes N×(N−1)/2 requests and later runs only cover new or edited
 entries. Without it the site works the same, just without the "For you" order.
 
 `private/` is git-ignored. The live site picks up a push on the next page load. An entry can carry an
 optional `"badge"`, a short label such as `"Academy Staff"` that is shown next to the name and can be
-searched for. It is not a subject and is never sent for matching. Add `-- --local` to either
+searched for. The badge is never sent to Jev. Add `-- --local` to either
 command to work against the local store that `npm run dev` reads.
 
 ## Tests

@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { applyRemovals, readRemovals } from './removals.mjs';
+import { matchScore } from './match-score.mjs';
 
 const API_URL = process.env.TYPESAFE_API_URL || 'https://api.typesafe.ai/v1/systemone';
 const MODEL = process.env.JEV_MODEL || 'jev-latest';
@@ -77,11 +78,6 @@ const QUESTIONS = {
     ],
   },
 };
-
-// How much each answer counts when ranking people for one member ("me"). What I asked for and
-// how specific our overlap is count most; being who the other person asked for counts too,
-// because an introduction works best when both sides want it.
-const WEIGHTS = { topic: 0.32, iWant: 0.24, theyWant: 0.12, helpsMe: 0.16, iHelp: 0.08, ground: 0.08 };
 
 // ---------- setup ----------
 
@@ -247,14 +243,8 @@ if (pairs.length) saveCache();
 
 // How much "me" is likely to want to meet "other". The saved answer calls the smaller id "first".
 function pull(me, other) {
-  const meFirst = me.id < other.id;
-  const saved = cache[meFirst ? pairKey(me, other) : pairKey(other, me)];
-  const iWant = meFirst ? saved.firstWants : saved.secondWants;
-  const theyWant = meFirst ? saved.secondWants : saved.firstWants;
-  const helpsMe = meFirst ? saved.firstHelped : saved.secondHelped;
-  const iHelp = meFirst ? saved.secondHelped : saved.firstHelped;
-  return WEIGHTS.topic * saved.topic + WEIGHTS.iWant * iWant + WEIGHTS.theyWant * theyWant +
-    WEIGHTS.helpsMe * helpsMe + WEIGHTS.iHelp * iHelp + WEIGHTS.ground * saved.ground;
+  const key = me.id < other.id ? pairKey(me, other) : pairKey(other, me);
+  return matchScore(me, other, cache[key]);
 }
 
 let withMatches = 0;
