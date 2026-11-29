@@ -160,6 +160,82 @@ function introOf(student, hides) {
   if (!hides.size && student.selectedIntro) text = [text, student.selectedIntro].filter(Boolean).join('\n\n');
   return text.trim();
 }
+// For the viewer's own entry: where, in the intro as it is shown to them, the words stand that
+// each kind they could still remove would take out. The page underlines these and offers to
+// remove them. Returns [{ from, to, kind }], in order and without overlaps.
+export function marksOn(student, hides) {
+  const shown = introOf({ ...student, selectedIntro: undefined }, hides);
+  const marks = [];
+  // Only what actually differs between a piece and what replaces it is marked, without the
+  // commas and spaces around it: "17-year-old" out of "a 17-year-old senior" -> "a senior".
+  const core = (from, words, instead) => {
+    let tail = 0;
+    while (tail < words.length && tail < instead.length && words[words.length - 1 - tail] === instead[instead.length - 1 - tail]) tail++;
+    let head = 0;
+    while (head < words.length - tail && head < instead.length - tail && words[head] === instead[head]) head++;
+    let start = from + head;
+    let end = from + words.length - tail;
+    while (start < end && /[\s,]/.test(shown[start])) start++;
+    while (end > start && /[\s,]/.test(shown[end - 1])) end--;
+    if (end <= start) return null;
+    // Never half a word.
+    const inWord = (at) => at >= 0 && at < shown.length && /[\p{L}\p{N}'’]/u.test(shown[at]);
+    while (inWord(start - 1) && inWord(start)) start--;
+    while (inWord(end - 1) && inWord(end)) end++;
+    return { from: start, to: end };
+  };
+  for (const kind of HIDEABLE) {
+    if (hides.has(kind)) continue;
+    if (student.texts && typeof student.texts === 'object') {
+      // No labels left: the words are where the intro and the text without them part ways.
+      if (typeof student.texts[kind] !== 'string') continue;
+      const span = core(0, shown, student.texts[kind].trim());
+      if (span) marks.push({ ...span, kind });
+    } else {
+      for (const pair of (student.cuts && Array.isArray(student.cuts[kind]) && student.cuts[kind]) || []) {
+        if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[0]) continue;
+        const at = shown.indexOf(pair[0]);
+        const span = at === -1 ? null : core(at, pair[0], typeof pair[1] === 'string' ? pair[1] : '');
+        if (span) marks.push({ ...span, kind });
+      }
+    }
+  }
+  // Where two kinds' words run into each other, the later mark starts where the earlier one ends.
+  marks.sort((a, b) => a.from - b.from || b.to - a.to);
+  const apart = [];
+  let end = 0;
+  for (const mark of marks) {
+    let from = Math.max(mark.from, end);
+    while (from < mark.to && /[\s,]/.test(shown[from])) from++;
+    if (from >= mark.to) continue;
+    apart.push({ from, to: mark.to, kind: mark.kind });
+    end = mark.to;
+  }
+  return apart;
+}
+
+// The marks for the whole intro and for the opening of it that the list shows.
+function ownMarks(student, hides, excerpt) {
+  const marks = marksOn(student, hides);
+  const whole = introOf(student, hides);
+  let excerptMarks;
+  if (whole.startsWith(excerpt)) {
+    excerptMarks = marks.filter((mark) => mark.to <= excerpt.length);
+  } else {
+    // The opening was put together from paragraphs with different spacing: find the words again.
+    excerptMarks = [];
+    let from = 0;
+    for (const mark of marks) {
+      const words = whole.slice(mark.from, mark.to);
+      const at = excerpt.indexOf(words, from);
+      if (at === -1) break;
+      excerptMarks.push({ from: at, to: at + words.length, kind: mark.kind });
+      from = at + words.length;
+    }
+  }
+  return { marks, excerptMarks };
+}
+
 // The same, for tools that label intros: what the intro reads like with the given kinds removed.
 export const introWithout = (student, kinds) => introOf(student, new Set(kinds));
 
@@ -432,6 +508,7 @@ function summary(student, index, channelUrl, terms, isViewer, added, editRevisio
     ...(isViewer ? {
       you: true, added, editRevision, linkRoom: Math.max(0, MAX_LINKS - links.length),
       hide: HIDEABLE.filter((kind) => hides.has(kind)), canHide: hideableOn(student).filter((kind) => !hides.has(kind)),
+      ...ownMarks(student, hides, shown),
       ...(student.selectedIntro ? { savedMessages: true } : {}),
     } : {}),
   };

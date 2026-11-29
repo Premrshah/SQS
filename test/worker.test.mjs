@@ -1168,6 +1168,11 @@ test('a member can remove their age, school year and location for good', { skip:
   }
   mine = await entryOf(maya.cookies, 'Maya');
   assert.deepEqual([mine.hide, mine.canHide, mine.editRevision], [['age'], ['grade', 'location'], 1]);
+  // Their own entry says where the words that can still be removed stand, in the opening and in the whole intro.
+  const wordsAt = (text, marks) => marks.map((mark) => mark.kind + ':' + text.slice(mark.from, mark.to));
+  assert.deepEqual(wordsAt(mine.excerpt, mine.excerptMarks), ['grade:a junior', 'location:from Toronto']);
+  assert.deepEqual(wordsAt(await fullIntro(maya.cookies, 'Maya'), mine.marks), ['grade:a junior', 'location:from Toronto']);
+  assert.equal((await entryOf(other.cookies, 'Maya')).marks, undefined);
   // Nobody else's entry is touched, and the removed age is not found by search.
   assert.deepEqual([(await entryOf(other.cookies, 'Kenji')).age, (await entryOf(other.cookies, 'Kenji')).excerpt], [16, 'I am Kenji, 16, in Osaka.']);
   assert.equal((await list(other.cookies, '?q=toronto')).matched, 1);

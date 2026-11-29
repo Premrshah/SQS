@@ -94,8 +94,21 @@
   .facts { display: flex; flex-direction: column; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--quiet); overflow-wrap: anywhere; }
   .facts .handle { color: var(--ink); }
   .facts .hide { margin-left: 4px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; color: var(--ink); }
-  .facts .confirm { display: block; margin: 4px 0 8px; color: var(--ink); }
-  .facts .confirm .hide { margin-left: 0; margin-right: 10px; font-weight: 700; }
+  /* Removing your own age, school year or location: the words are underlined in your intro, and a
+     small box by them (or by the fact under your name) asks before anything goes. */
+  .cut { position: relative; text-decoration: underline dotted; text-decoration-thickness: 2px; text-underline-offset: 4px; cursor: pointer; outline: none; }
+  .cut:hover, .cut:focus-within { background: var(--mark); color: var(--on-mark); }
+  .facts .asking { position: relative; }
+  .pop {
+    position: absolute; left: 0; top: 100%; z-index: 5; display: none;
+    width: max-content; max-width: min(280px, 80vw); padding: 8px 10px;
+    background: var(--ink); color: var(--paper);
+    font-size: 14px; font-weight: 400; line-height: 1.4; white-space: normal; text-decoration: none; cursor: default;
+  }
+  .cut:hover .pop, .cut:focus-within .pop, .pop.open { display: block; }
+  .pop button { margin: 6px 14px 0 0; color: var(--paper); font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .pop button:first-child { margin-top: 0; }
+  .pop button:hover { color: var(--on-mark); }
   .tags { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; font-size: 14px; line-height: 1.45; }
 
   .intro { max-width: 66ch; margin: 2px 0 0; font-size: 17px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -394,70 +407,117 @@
       facts.append(handle);
     }
     // On your own entry, age, school year and location can each be removed. Removing is for good,
-    // so it is asked twice and says so.
+    // so it is asked once more, in a small box by the thing being removed. The box sits next to
+    // a fact under the name, or opens from the words themselves where they stand in the intro.
     var removable = (person.you && view.canEdit && person.canHide) || [];
-    function removeControl(kind, line) {
-      var called = kind === 'grade' ? 'school year' : kind;
-      var button = el('button', 'hide', 'Remove');
-      button.type = 'button';
-      button.setAttribute('aria-label', 'Remove my ' + called);
-      button.addEventListener('click', function () {
-        var ask = el('span', 'confirm');
-        ask.setAttribute('role', 'alert');
-        ask.append('Remove your ' + called + ' for good? It is taken off your entry and out of your introduction, and deleted from the catalog. '
-          + (person.savedMessages ? 'The messages you saved to your entry from Discord are deleted too, because they cannot be checked for it. ' : '')
-          + 'You cannot undo this here: to have it added back you would need to ask Alvin. ');
-        var yes = el('button', 'hide', 'Remove permanently');
-        var no = el('button', 'hide', 'Keep it');
-        yes.type = no.type = 'button';
-        no.addEventListener('click', function () { ask.remove(); button.hidden = false; button.focus({ preventScroll: true }); });
-        yes.addEventListener('click', function () {
-          var added = person.added || { links: [], contact: [] };
-          facts.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
-          send('/api/me', {
-            links: added.links.map(function (link) { return link.url; }), contact: added.contact,
-            hide: (person.hide || []).concat([kind]), revision: person.editRevision,
-          }).then(function (response) {
-            if (response.status === 401) { location.reload(); return; }
-            if (response.ok) {
-              // The full intro fetched earlier still has the words; it is fetched again when asked for.
-              details.delete(detailKey(person));
-              open.delete(detailKey(person));
-              editNotice = '';
-              load(true);
-              return;
-            }
-            return response.json().catch(function () { return {}; }).then(function (reply) {
-              editNotice = response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
-                : reply.message || 'That could not be saved. Try again.';
-              editing = true;   // the notice is shown with the rest of what can be changed
-              load(true);
-            });
-          }).catch(function () {
-            editNotice = 'That could not be saved. Check your connection and try again.';
-            editing = true;
-            load(true);
-          });
+    var nameOf = { age: 'age', grade: 'school year', location: 'location' };
+    function remove(kind, controls) {
+      var added = person.added || { links: [], contact: [] };
+      controls.forEach(function (control) { control.disabled = true; });
+      send('/api/me', {
+        links: added.links.map(function (link) { return link.url; }), contact: added.contact,
+        hide: (person.hide || []).concat([kind]), revision: person.editRevision,
+      }).then(function (response) {
+        if (response.status === 401) { location.reload(); return; }
+        if (response.ok) {
+          // The full intro fetched earlier still has the words; it is fetched again when asked for.
+          details.delete(detailKey(person));
+          open.delete(detailKey(person));
+          editNotice = '';
+          load(true);
+          return;
+        }
+        return response.json().catch(function () { return {}; }).then(function (reply) {
+          editNotice = response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
+            : reply.message || 'That could not be saved. Try again.';
+          editing = true;   // the notice is shown with the rest of what can be changed
+          load(true);
         });
-        ask.append(yes, ' ', no);
-        button.hidden = true;
-        line.append(ask);
-        yes.focus({ preventScroll: true });
+      }).catch(function () {
+        editNotice = 'That could not be saved. Check your connection and try again.';
+        editing = true;
+        load(true);
       });
-      return button;
     }
-    // One line each: the fact itself, or on your own entry a note that it is in your introduction.
-    function fact(kind, shown, label) {
-      var mayRemove = removable.indexOf(kind) !== -1;
-      if (!shown && !mayRemove) return;
+    // Keeps a box on the screen: one that would run off the right edge is moved left.
+    function place(pop) {
+      pop.style.left = '0px';
+      var box = pop.getBoundingClientRect();
+      var over = box.right - (document.documentElement.clientWidth - 8);
+      if (over > 0) pop.style.left = -Math.min(over, Math.max(0, box.left - 8)) + 'px';
+    }
+    // The question itself. onClose: what to do when the reader decides to keep it.
+    function question(kind, pop, onClose) {
+      pop.textContent = '';
+      pop.classList.add('open');
+      pop.setAttribute('role', 'alert');
+      pop.append(el('span', '', 'Remove your ' + nameOf[kind] + ' for good? It is deleted from your entry and from the catalog, and only Alvin can add it back.'
+        + (person.savedMessages ? ' The messages you saved from Discord are deleted too.' : '')));
+      var yes = el('button', '', 'Remove');
+      var no = el('button', '', 'Keep');
+      yes.type = no.type = 'button';
+      yes.addEventListener('click', function (e) { e.stopPropagation(); remove(kind, [yes, no]); });
+      no.addEventListener('click', function (e) { e.stopPropagation(); onClose(); });
+      pop.append(el('br'), yes, no);
+      place(pop);
+      yes.focus({ preventScroll: true });
+    }
+    // Words in the intro that can be removed: underlined, with a small "Remove" that shows on
+    // hover, focus or tap and then asks.
+    function removableWords(kind, content) {
+      var span = el('span', 'cut');
+      span.tabIndex = 0;
+      var pop = el('span', 'pop');
+      function offer() {
+        pop.textContent = '';
+        pop.classList.remove('open');
+        pop.removeAttribute('role');
+        var start = el('button', '', 'Remove ' + nameOf[kind]);
+        start.type = 'button';
+        start.addEventListener('click', function (e) { e.stopPropagation(); question(kind, pop, offer); });
+        pop.append(start);
+      }
+      offer();
+      span.append(content, pop);
+      span.addEventListener('mouseenter', function () { place(pop); });
+      span.addEventListener('focusin', function () { place(pop); });
+      return span;
+    }
+    // The intro with its removable words marked. marks: [{ from, to, kind }] on this very text.
+    function withMarks(text, marks) {
+      var frag = document.createDocumentFragment();
+      var at = 0;
+      (marks || []).forEach(function (mark) {
+        if (removable.indexOf(mark.kind) === -1 || mark.from < at || mark.to > text.length) return;
+        frag.append(highlight(text.slice(at, mark.from), terms));
+        frag.append(removableWords(mark.kind, highlight(text.slice(mark.from, mark.to), terms)));
+        at = mark.to;
+      });
+      frag.append(highlight(text.slice(at), terms));
+      return frag;
+    }
+    // Under the name: only what is actually shown there, with "Remove" beside it on your own entry.
+    function fact(kind, shown) {
+      if (!shown) return;
       var line = el('span');
-      line.append(shown || label + ' (in your introduction)');
-      if (mayRemove) line.append(' ', removeControl(kind, line));
+      line.append(shown);
+      if (removable.indexOf(kind) !== -1) {
+        var button = el('button', 'hide', 'Remove');
+        button.type = 'button';
+        button.setAttribute('aria-label', 'Remove my ' + nameOf[kind]);
+        var pop = el('span', 'pop');
+        button.addEventListener('click', function () {
+          line.classList.add('asking');
+          line.append(pop);
+          question(kind, pop, function () { pop.remove(); line.classList.remove('asking'); button.focus({ preventScroll: true }); });
+        });
+        line.append(' ', button);
+      }
       facts.append(line);
     }
-    fact('age', person.age ? 'Age ' + person.age : null, 'Age');
-    fact('grade', person.grade ? String(person.grade) : null, 'School year');
-    fact('location', person.location ? highlight(person.location, terms) : null, 'Location');
+    fact('age', person.age ? 'Age ' + person.age : null);
+    fact('grade', person.grade ? String(person.grade) : null);
+    fact('location', person.location ? highlight(person.location, terms) : null);
     if (facts.childNodes.length) side.append(facts);
 
     if (person.subjects.length) {
@@ -686,7 +746,9 @@
       intro.textContent = '';
       var dates = detail ? (detail.updates || []).map(function (u) { return u.day; }) : (person.updateDates || []);
       if (dates.length) intro.append(el('em', '', 'updates: ' + dates.join(', ')), '\n\n');
-      intro.append(highlight(full ? detail.intro : person.excerpt, terms));
+      intro.append(removable.length
+        ? withMarks(full ? detail.intro : person.excerpt, full ? person.marks : person.excerptMarks)
+        : highlight(full ? detail.intro : person.excerpt, terms));
       if (full) (detail.updates || []).forEach(function (u, i) {
         intro.append('\n\n', el('em', '', 'update #' + (i + 1) + ' (' + u.day + ')'), ' - ', u.body);
       });
