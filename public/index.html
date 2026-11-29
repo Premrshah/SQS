@@ -94,6 +94,8 @@
   .facts { display: flex; flex-direction: column; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--quiet); overflow-wrap: anywhere; }
   .facts .handle { color: var(--ink); }
   .facts .hide { margin-left: 4px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; color: var(--ink); }
+  .facts .confirm { display: block; margin: 4px 0 8px; color: var(--ink); }
+  .facts .confirm .hide { margin-left: 0; margin-right: 10px; font-weight: 700; }
   .tags { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; font-size: 14px; line-height: 1.45; }
 
   .intro { max-width: 66ch; margin: 2px 0 0; font-size: 17px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -391,61 +393,70 @@
       handle.append(highlight('@' + person.discord, terms));
       facts.append(handle);
     }
-    // On your own entry, age and location can be hidden from everyone (and shown again). Hiding
-    // takes it from under the name and takes the words that state it out of the introduction.
-    var canHide = (person.you && view.canEdit && person.canHide) || [];
-    var hiding = person.hide || [];
-    function hideControl(kind) {
-      var isHidden = hiding.indexOf(kind) !== -1;
-      var button = el('button', 'hide', isHidden ? 'Show' : 'Hide');
+    // On your own entry, age, school year and location can each be removed. Removing is for good,
+    // so it is asked twice and says so.
+    var removable = (person.you && view.canEdit && person.canHide) || [];
+    function removeControl(kind, line) {
+      var called = kind === 'grade' ? 'school year' : kind;
+      var button = el('button', 'hide', 'Remove');
       button.type = 'button';
-      button.setAttribute('aria-label', (isHidden ? 'Show my ' : 'Hide my ') + kind);
-      button.title = isHidden
-        ? 'Show your ' + kind + ' on your entry again'
-        : 'Remove your ' + kind + ' from under your name and from your introduction, for everyone';
+      button.setAttribute('aria-label', 'Remove my ' + called);
       button.addEventListener('click', function () {
-        var added = person.added || { links: [], contact: [] };
-        var next = hiding.filter(function (other) { return other !== kind; });
-        if (!isHidden) next.push(kind);
-        facts.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
-        send('/api/me', {
-          links: added.links.map(function (link) { return link.url; }), contact: added.contact, hide: next, revision: person.editRevision,
-        }).then(function (response) {
-          if (response.status === 401) { location.reload(); return; }
-          if (response.ok) {
-            // The full intro fetched earlier was the old wording; it is fetched again when asked for.
-            details.delete(detailKey(person));
-            open.delete(detailKey(person));
-            editNotice = '';
-            load(true);
-            return;
-          }
-          return response.json().catch(function () { return {}; }).then(function (reply) {
-            editNotice = response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
-              : reply.message || 'That could not be saved. Try again.';
-            editing = true;   // the notice is shown with the rest of what can be changed
+        var ask = el('span', 'confirm');
+        ask.setAttribute('role', 'alert');
+        ask.append('Remove your ' + called + ' for good? It is taken off your entry and out of your introduction, and deleted from the catalog. '
+          + (person.savedMessages ? 'The messages you saved to your entry from Discord are deleted too, because they cannot be checked for it. ' : '')
+          + 'You cannot undo this here: to have it added back you would need to ask Alvin. ');
+        var yes = el('button', 'hide', 'Remove permanently');
+        var no = el('button', 'hide', 'Keep it');
+        yes.type = no.type = 'button';
+        no.addEventListener('click', function () { ask.remove(); button.hidden = false; button.focus({ preventScroll: true }); });
+        yes.addEventListener('click', function () {
+          var added = person.added || { links: [], contact: [] };
+          facts.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
+          send('/api/me', {
+            links: added.links.map(function (link) { return link.url; }), contact: added.contact,
+            hide: (person.hide || []).concat([kind]), revision: person.editRevision,
+          }).then(function (response) {
+            if (response.status === 401) { location.reload(); return; }
+            if (response.ok) {
+              // The full intro fetched earlier still has the words; it is fetched again when asked for.
+              details.delete(detailKey(person));
+              open.delete(detailKey(person));
+              editNotice = '';
+              load(true);
+              return;
+            }
+            return response.json().catch(function () { return {}; }).then(function (reply) {
+              editNotice = response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
+                : reply.message || 'That could not be saved. Try again.';
+              editing = true;   // the notice is shown with the rest of what can be changed
+              load(true);
+            });
+          }).catch(function () {
+            editNotice = 'That could not be saved. Check your connection and try again.';
+            editing = true;
             load(true);
           });
-        }).catch(function () {
-          editNotice = 'That could not be saved. Check your connection and try again.';
-          editing = true;
-          load(true);
         });
+        ask.append(yes, ' ', no);
+        button.hidden = true;
+        line.append(ask);
+        yes.focus({ preventScroll: true });
       });
       return button;
     }
-    // One line each for age and location: the fact itself, or on your own entry a note that it is hidden.
+    // One line each: the fact itself, or on your own entry a note that it is in your introduction.
     function fact(kind, shown, label) {
-      var mayHide = canHide.indexOf(kind) !== -1;
-      var isHidden = hiding.indexOf(kind) !== -1;
-      if (!shown && !mayHide) return;
+      var mayRemove = removable.indexOf(kind) !== -1;
+      if (!shown && !mayRemove) return;
       var line = el('span');
-      if (shown) line.append(shown);
-      else line.append(isHidden ? label + ' hidden' : label);
-      if (mayHide) line.append(' ', hideControl(kind));
+      line.append(shown || label + ' (in your introduction)');
+      if (mayRemove) line.append(' ', removeControl(kind, line));
       facts.append(line);
     }
     fact('age', person.age ? 'Age ' + person.age : null, 'Age');
+    fact('grade', person.grade ? String(person.grade) : null, 'School year');
     fact('location', person.location ? highlight(person.location, terms) : null, 'Location');
     if (facts.childNodes.length) side.append(facts);
 

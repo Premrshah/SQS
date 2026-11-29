@@ -1,18 +1,23 @@
 // Moves the directory between Workers KV (what the live site reads) and
 // private/directory.json (a local working copy that git ignores).
 //
-//   npm run data:pull    KV -> private/directory.json
-//   npm run data:push    private/directory.json -> KV, after checking it and backing up what was there
+//   npm run data:pull       KV -> private/directory.json
+//   npm run data:push       private/directory.json -> KV, after checking it and backing up what was there
+//   npm run data:removals   deletes what members have removed (age, school year, location) from the
+//                           stored directory and every backup of it. Pull and push do this as well,
+//                           for the copy they handle.
 //
 // Add "-- --local" to use the local store that `npm run dev` reads instead of production.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { acquireMaintenanceLock } from './maintenance-lock.mjs';
 import { cutProblems } from './cuts.mjs';
+import { applyRemovals, readRemovals as removalsIn } from './removals.mjs';
 
 const FILE = 'private/directory.json';
 const [command, ...flags] = process.argv.slice(2);
 const where = flags.includes('--local') ? '--local' : '--remote';
+const readRemovals = () => removalsIn(where);
 
 function kv(...args) {
   return execFileSync('npx', ['wrangler', 'kv', 'key', ...args, '--binding', 'DIRECTORY', where], {
@@ -93,8 +98,11 @@ if (command === 'pull') {
     process.exit(0);
   }
   mkdirSync('private', { recursive: true });
-  writeFileSync(FILE, JSON.stringify(JSON.parse(stored), null, 2) + '\n');
-  console.log(`Pulled ${JSON.parse(stored).students.length} students into ${FILE}`);
+  const pulled = JSON.parse(stored);
+  // The working copy never holds what a member has removed, so nothing made from it can either.
+  const rewritten = applyRemovals(pulled, readRemovals());
+  writeFileSync(FILE, JSON.stringify(pulled, null, 2) + '\n');
+  console.log(`Pulled ${pulled.students.length} students into ${FILE}${rewritten ? `, deleting what ${rewritten} of them removed from their entr${rewritten === 1 ? 'y' : 'ies'}` : ''}`);
 } else if (command === 'push') {
   acquireMaintenanceLock(`data push ${where.slice(2)}`);
   let directory;
@@ -103,6 +111,13 @@ if (command === 'pull') {
   } catch (error) {
     console.error(`Could not read ${FILE}: ${error.message}`);
     process.exit(1);
+  }
+  // What members removed since this copy was made is deleted from it before anything else.
+  const removals = readRemovals();
+  const rewritten = applyRemovals(directory, removals);
+  if (rewritten) {
+    writeFileSync(FILE, JSON.stringify(directory, null, 2) + '\n');
+    console.log(`Deleted what ${rewritten} member${rewritten === 1 ? '' : 's'} removed from their entr${rewritten === 1 ? 'y' : 'ies'}.`);
   }
   const problems = problemsIn(directory);
   if (problems.length) {
@@ -140,7 +155,9 @@ if (command === 'pull') {
   if (previous && JSON.stringify(JSON.parse(previous)) !== JSON.stringify(directory)) {
     const backupKey = 'backup:' + new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     const backupFile = 'private/.previous.json';
-    writeFileSync(backupFile, previous);
+    // The backup must not keep what the new version no longer has because a member removed it.
+    const earlier = JSON.parse(previous);
+    writeFileSync(backupFile, applyRemovals(earlier, removals) ? JSON.stringify(earlier) : previous);
     try {
       kv('put', backupKey, '--path', backupFile);
     } finally {
@@ -150,7 +167,49 @@ if (command === 'pull') {
   }
   kv('put', 'directory', '--path', FILE);
   console.log(`Pushed ${directory.students.length} ${directory.students.length === 1 ? 'student' : 'students'} (${where.slice(2)})`);
+} else if (command === 'removals') {
+  acquireMaintenanceLock(`data removals ${where.slice(2)}`);
+  const removals = readRemovals();
+  const rewrite = (key, text) => {
+    const doc = JSON.parse(text);
+    const rewritten = applyRemovals(doc, removals);
+    if (!rewritten) return 0;
+    const file = 'private/.removals.json';
+    mkdirSync('private', { recursive: true });
+    writeFileSync(file, JSON.stringify(doc));
+    try {
+      kv('put', key, '--path', file);
+    } finally {
+      rmSync(file, { force: true });
+    }
+    return rewritten;
+  };
+  const stored = readStored();
+  const live = stored ? rewrite('directory', stored) : 0;
+  let backups = 0;
+  const unreadable = [];
+  for (const { name } of JSON.parse(kv('list', '--prefix', 'backup:'))) {
+    try {
+      if (rewrite(name, kv('get', name, '--text'))) backups++;
+    } catch (error) {
+      unreadable.push(name);
+    }
+  }
+  // The working copy on this computer, if there is one.
+  let local = 0;
+  try {
+    const copy = JSON.parse(readFileSync(FILE, 'utf8'));
+    local = applyRemovals(copy, removals);
+    if (local) writeFileSync(FILE, JSON.stringify(copy, null, 2) + '\n');
+  } catch {
+    // No working copy, or not readable: nothing to rewrite here.
+  }
+  console.log(`${removals.size} member${removals.size === 1 ? ' has' : 's have'} removed something. Rewrote ${live} entr${live === 1 ? 'y' : 'ies'} in the stored directory, ${backups} backup${backups === 1 ? '' : 's'}, and ${local} entr${local === 1 ? 'y' : 'ies'} in ${FILE}.`);
+  if (unreadable.length) {
+    console.error(`These backups could not be read or rewritten. Check them by hand:\n- ` + unreadable.join('\n- '));
+    process.exit(1);
+  }
 } else {
-  console.error('Usage: node scripts/data.mjs <pull|push> [--local]');
+  console.error('Usage: node scripts/data.mjs <pull|push|removals> [--local]');
   process.exit(1);
 }

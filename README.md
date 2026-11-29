@@ -8,8 +8,8 @@ intro in full, searchable by subject, with their links and any contact details t
 - **Members only.** Visitors sign in with Discord, and the site asks Discord whether they have joined the
   server and, if you set one, whether they hold a particular role. Nothing is served until that passes.
 - **Starts with you.** A signed-in member sees their own entry first, can add links and contact
-  details to it (an entry shows at most six links, and the ones from the introduction stay), can hide
-  their own age or location, and then sees the people they are most likely to want to meet, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
+  details to it (an entry shows at most six links, and the ones from the introduction stay), can remove
+  their own age, school year or location for good, and then sees the people they are most likely to want to meet, then everyone else. The ranking comes from the [Jev API](https://docs.typesafe.ai),
   is worked out when the directory is updated, and each person only ever gets their own. They can save
   a "Top 5 peers" picture of the first five, drawn in their browser.
 - **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV,
@@ -57,7 +57,7 @@ without one stay read-only until they are linked to it.
   logs are switched off.
 - What someone searches for, and whose entry they open, travels in a request header, never in an address.
 - What is sent is trimmed to what the page shows: no dates, opt-out list or sync bookkeeping, nobody
-  who opted out, nobody else's ranking, and no age or location that its owner has hidden. A Discord id goes out only as the address of that
+  who opted out, nobody else's ranking, and no age, school year or location that its owner has removed. A Discord id goes out only as the address of that
   person's Discord profile, behind the "Add friend on Discord" link on their entry.
 
 This raises the effort and leaves a trail. It cannot stop a signed-in member from copying what they
@@ -153,24 +153,44 @@ npm run data:mesh     # optional: rank who meshes with whom (needs TYPESAFE_API_
 npm run data:push     # checks the file, backs up the previous version in KV, uploads
 ```
 
-**Labelling ages and locations.** A member can hide their own age or location. For that to reach
-the text of their intro too, each entry carries `cuts`: the exact words of the intro that state the
-age or the place, and what goes in their place (usually nothing).
+**Removing age, school year and location.** A member can remove any of the three from their own
+entry. It is permanent: the site stops showing it at once, they cannot undo it themselves, and the
+words are then deleted from the stored directory and its backups.
+
+For the removal to reach the text of an intro, each entry carries `cuts`: the exact words that state
+the age, the school year or the place, and what goes in their place (usually nothing).
 
 ```json
-"intro": "Hey, I'm Maya, 17, from Toronto. I build things.",
+"intro": "Hey, I'm Maya, 17, a junior, from Toronto. I build things.",
 "cuts": {
   "age": [[", 17", ""]],
-  "location": [[", from Toronto", ""]],
-  "both": [[", 17, from Toronto", ""]]
+  "grade": [[", a junior", ""]],
+  "location": [[", from Toronto", ""]]
 }
 ```
 
-`both` is only needed where the two pieces overlap or would not read right when both are gone.
-`data:push` refuses a real entry that has an age or a location but no `cuts` for it, and checks that
-every labelled piece is in the intro exactly once. The intro itself is stored whole; the cuts are
-applied when the site shows it. If the database holding members' choices cannot be read, the site
-leaves out every age and location rather than show one that someone hid.
+A key that joins kinds with `+` (`"age+location"`, `"age+grade+location"`, always in that order)
+holds the wording for when those are removed together, where the separate pieces overlap or would
+not read right side by side. `data:push` refuses a real entry that has an age or a location but no
+`cuts` for it, checks that every labelled piece is in the intro exactly once, and checks that no
+combination of removals can leave a removed kind's words standing.
+
+How a removal travels:
+
+1. The member presses Remove and confirms. The Worker records it in D1 with their additions
+   (`additions.hide`). That record only ever grows. From then on the Worker leaves the detail out
+   under the name, out of the intro and out of search. If the record cannot be read, every age,
+   school year and location is left out for everyone rather than show one that someone removed.
+2. `npm run data:removals` deletes the words: it rewrites the stored directory and every backup
+   without them, and the working copy in `private/` too. `data:pull` and `data:push` do the same for
+   the copy they handle, so the words never come onto this computer after a removal and are never
+   uploaded again. Run `data:removals` whenever you want removals made physical between updates.
+3. A rewritten entry has no `cuts` any more (they quoted the removed words). What can still be
+   removed later is kept as `texts`: the intro as it reads with each remaining combination gone.
+4. The record in D1 stays, so a later sync from Discord cannot bring the detail back.
+
+Messages saved through the Discord command are not labelled, so a removal deletes the member's
+saved messages rather than leave unmarked text standing.
 
 `data:mesh` asks Jev six things about each pair of people: how specific the overlap in their interests
 is, whether each is someone the other says they want to meet (asked in both directions), whether each

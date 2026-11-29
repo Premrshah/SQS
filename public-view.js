@@ -3,7 +3,7 @@
 // Dates, the opt-out list, sync bookkeeping and other people's rankings never go out. A Discord id
 // goes out in one place only: the address of that person's Discord profile, for adding them there.
 // It also checks and merges the links and contact details members add to their own entries, and
-// leaves out the age or location of anyone who has chosen to hide it.
+// leaves out the age, school year or location of anyone who has chosen to hide it.
 
 export const PAGE_SIZE = 20;
 export const TOP_PEERS = 5;   // how many people the "Top 5 peers" picture names
@@ -52,86 +52,127 @@ export function excerptOf(text) {
   return { text: out, ellipsis };
 }
 
-// ---------- age and location a member has chosen to hide ----------
+// ---------- age, school year and location a member has removed ----------
 
-// What a member can hide on their own entry.
-export const HIDEABLE = ['age', 'location'];
+// What a member can remove from their own entry. A removal is permanent: the member cannot bring
+// it back here, and scripts/removals.mjs deletes the words from the stored catalog for good.
+export const HIDEABLE = ['age', 'grade', 'location'];
 const EVERYTHING_HIDDEN = new Set(HIDEABLE);
 const NOTHING_HIDDEN = new Set();
+// How a set of kinds is written as one key, such as "age+location".
+export const keyOf = (kinds) => HIDEABLE.filter((kind) => kinds.has(kind)).join('+');
 
-// A member's choice as it is stored and sent: the kinds from HIDEABLE, in that order, each once.
-// Returns null when nothing usable was given, so "not said" can be told apart from "hide nothing".
+// A member's removals as they are stored and sent: the kinds from HIDEABLE, in that order, each once.
+// Returns null when nothing usable was given, so "not said" can be told apart from "nothing".
 export function cleanHide(input) {
   if (!Array.isArray(input)) return null;
   return HIDEABLE.filter((kind) => input.includes(kind));
 }
 
-// choices: Map of Discord id -> kinds that member hides. null means the choices could not be read,
-// and then everything hideable is hidden for everyone: showing an age someone turned off would be
-// worse than leaving a few out for a moment.
+// choices: Map of Discord id -> kinds that member has removed. null means the choices could not
+// be read, and then everything removable is left out for everyone: showing an age someone removed
+// would be worse than leaving a few out for a moment.
 function hiddenFor(choices, student) {
   if (choices === null) return EVERYTHING_HIDDEN;
   const kinds = choices && choices.get(student.id);
   return kinds && kinds.length ? new Set(kinds) : NOTHING_HIDDEN;
 }
 
-// The parts of an intro that state the age or the location are labelled when the intro is filed:
-// student.cuts = { age: [[words, replacement], ...], location: [...], both: [...] }. Each pair is
-// an exact piece of the intro and what to put in its place (usually nothing). "both" is for when
-// taking the two out separately would not read right together.
-const cutsOf = (student, kind) =>
-  ((student.cuts && Array.isArray(student.cuts[kind]) && student.cuts[kind]) || [])
-    .filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && pair[0]);
-
-// Takes one labelled piece out of a text, putting `instead` in its place. When nothing goes in
-// its place, the join is tidied so no doubled space or emptied line is left behind. Nothing else
-// in the text is touched.
-function takeOut(text, words, instead) {
-  const at = text.indexOf(words);
-  if (at === -1) return text;
-  let before = text.slice(0, at);
-  let after = text.slice(at + words.length);
-  if (instead === '') {
-    if (before === '' || before.endsWith('\n')) {
-      // The words opened a line: the rest of it moves up, and a line left empty goes altogether.
-      after = after.replace(/^[ \t]+/, '');
-      if (after === '' || after.startsWith('\n')) {
-        after = after.replace(/^\n/, '');
-        if (before === '' || before.endsWith('\n\n')) after = after.replace(/^\n+/, '');
-      }
-    } else if (/^[ \t]*(\n|$)/.test(after)) {
-      // The words closed a line: no space is left hanging at its end.
-      before = before.replace(/[ \t]+$/, '');
-      after = after.replace(/^[ \t]+/, '');
-    } else if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) {
-      after = after.replace(/^[ \t]+/, '');
+// The parts of an intro that state the age, the school year or the location are labelled when the
+// intro is filed: student.cuts = { age: [[words, replacement], ...], grade: [...], location: [...] }.
+// Each pair is an exact piece of the intro and what to put in its place (usually nothing). A key
+// that joins kinds with "+", such as "age+location", holds the wording for when all of those are
+// removed together and the separate pieces would overlap or not read right side by side.
+//
+// Which pieces apply when `hides` is removed, as { from, to, instead } on the intro, in order.
+// Pieces for more kinds at once are placed first, and a piece that overlaps one already placed is
+// left out: its words are dealt with by the wider piece. scripts/cuts.mjs checks that this never
+// leaves a removed kind's words standing.
+export function piecesToCut(intro, cuts, hides) {
+  if (!cuts || typeof cuts !== 'object' || !hides.size) return [];
+  const keys = Object.keys(cuts)
+    .map((key) => ({ key, kinds: key.split('+') }))
+    .filter(({ kinds }) => kinds.every((kind) => HIDEABLE.includes(kind) && hides.has(kind)))
+    .sort((a, b) => b.kinds.length - a.kinds.length || HIDEABLE.indexOf(a.kinds[0]) - HIDEABLE.indexOf(b.kinds[0]));
+  const placed = [];
+  for (const { key } of keys) {
+    for (const pair of Array.isArray(cuts[key]) ? cuts[key] : []) {
+      if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[0]) continue;
+      const from = intro.indexOf(pair[0]);
+      if (from === -1) continue;
+      const to = from + pair[0].length;
+      if (placed.some((other) => from < other.to && other.from < to)) continue;
+      placed.push({ from, to, instead: typeof pair[1] === 'string' ? pair[1] : '', key });
     }
   }
-  return before + instead + after;
+  return placed.sort((a, b) => a.from - b.from);
 }
 
-// The intro as other members may read it. With both hidden, the wording labelled for that case
-// goes in first; the separate pieces then apply wherever their words are still there.
+// An intro with the labelled pieces for `hides` taken out. Where a piece goes and nothing takes
+// its place, the join is tidied so no doubled space or emptied line is left. Nothing else is touched.
+function cutFrom(whole, cuts, hides) {
+  let out = '';
+  let at = 0;
+  for (const piece of piecesToCut(whole, cuts, hides)) {
+    let before = out + whole.slice(at, piece.from);
+    let after = whole.slice(piece.to);
+    const rest = after.length;
+    if (piece.instead === '') {
+      if (before === '' || before.endsWith('\n')) {
+        // The words opened a line: the rest of it moves up, and a line left empty goes altogether.
+        after = after.replace(/^[ \t]+/, '');
+        if (after === '' || after.startsWith('\n')) {
+          after = after.replace(/^\n/, '');
+          if (before === '' || before.endsWith('\n\n')) after = after.replace(/^\n+/, '');
+        }
+      } else if (/^[ \t]*(\n|$)/.test(after)) {
+        // The words closed a line: no space is left hanging at its end.
+        before = before.replace(/[ \t]+$/, '');
+        after = after.replace(/^[ \t]+/, '');
+      } else if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) {
+        after = after.replace(/^[ \t]+/, '');
+      }
+    }
+    out = before + piece.instead;
+    at = piece.to + (rest - after.length);
+  }
+  return out + whole.slice(at);
+}
+
+// Once a removal has been made permanent in the stored catalog, the words are gone from the
+// intro and so are the labels that pointed at them. What can still be removed is then kept as
+// whole texts instead: student.texts = { grade: '...', location: '...', 'grade+location': '...' },
+// the intro as it reads with those kinds gone too.
+const textKinds = (student) => HIDEABLE.filter((kind) => student.texts && typeof student.texts[kind] === 'string');
+
+// The intro as other members may read it.
 function introOf(student, hides) {
   let text = String(student.intro || '');
-  if (hides.size) {
-    const kinds = [...(hides.has('age') && hides.has('location') ? ['both'] : []), ...HIDEABLE.filter((kind) => hides.has(kind))];
-    for (const kind of kinds) {
-      for (const [words, instead] of cutsOf(student, kind)) text = takeOut(text, words, typeof instead === 'string' ? instead : '');
-    }
+  if (hides.size && student.texts && typeof student.texts === 'object') {
+    const left = new Set(textKinds(student).filter((kind) => hides.has(kind)));
+    // A combination that should be there and is not: show nothing rather than the wrong text.
+    if (left.size) text = typeof student.texts[keyOf(left)] === 'string' ? student.texts[keyOf(left)] : '';
+  } else if (hides.size) {
+    text = cutFrom(text, student.cuts, hides);
   }
   // Selected Discord messages have not been marked for redaction. Withhold those
   // portions while a privacy choice applies, including when choices cannot be read.
   if (!hides.size && student.selectedIntro) text = [text, student.selectedIntro].filter(Boolean).join('\n\n');
   return text.trim();
 }
-// The same, for tools that label intros: what the intro reads like with the given kinds hidden.
+// The same, for tools that label intros: what the intro reads like with the given kinds removed.
 export const introWithout = (student, kinds) => introOf(student, new Set(kinds));
+
 const ageOf = (student, hides) => (Number.isInteger(student.age) && !hides.has('age') ? student.age : null);
 const locationOf = (student, hides) => (student.location && !hides.has('location') ? String(student.location) : null);
-// Which of the two this entry has at all, under the name or in the words of the intro.
-const hideableOn = (student) => HIDEABLE.filter((kind) => student.selectedIntro ||
-  (kind === 'age' ? Number.isInteger(student.age) : Boolean(student.location)) || cutsOf(student, kind).length > 0);
+// A school year under the name, when an entry has one (a short text such as "11th grade").
+const gradeOf = (student, hides) => (student.grade && !hides.has('grade') ? String(student.grade).slice(0, 60) : null);
+// Which of the three this entry has at all, under the name or in the words of the intro.
+export const hideableOn = (student) => HIDEABLE.filter((kind) => student.selectedIntro
+  || (kind === 'age' && Number.isInteger(student.age)) || (kind === 'location' && Boolean(student.location))
+  || (kind === 'grade' && Boolean(student.grade))
+  || (student.cuts && Array.isArray(student.cuts[kind]) && student.cuts[kind].length > 0)
+  || textKinds(student).includes(kind));
 
 // The people who may be shown, newest first, and which of them (if any) is the viewer.
 function prepare(doc, viewer) {
@@ -372,6 +413,7 @@ function summary(student, index, channelUrl, terms, isViewer, added, editRevisio
     name: String(student.name || ''),
     discord: student.discord ? String(student.discord) : null,
     age: ageOf(student, hides),
+    ...(gradeOf(student, hides) ? { grade: gradeOf(student, hides) } : {}),
     location: locationOf(student, hides),
     subjects: (student.subjects || []).map(String),
     excerpt: shown + (cut && cut.ellipsis ? '…' : ''),
@@ -385,10 +427,12 @@ function summary(student, index, channelUrl, terms, isViewer, added, editRevisio
     hasContact: contactOf(student).length + added.contact.length > 0,
     ...(badge ? { badge } : {}),
     // Only on the viewer's own entry: what they added themselves, so they can change it, how many
-    // more links there is room for, and what they hide (out of what the entry has to hide).
+    // more links there is room for, what they have removed and what they still could, and whether
+    // they have messages saved from Discord (which a removal deletes).
     ...(isViewer ? {
       you: true, added, editRevision, linkRoom: Math.max(0, MAX_LINKS - links.length),
-      hide: HIDEABLE.filter((kind) => hides.has(kind)), canHide: hideableOn(student),
+      hide: HIDEABLE.filter((kind) => hides.has(kind)), canHide: hideableOn(student).filter((kind) => !hides.has(kind)),
+      ...(student.selectedIntro ? { savedMessages: true } : {}),
     } : {}),
   };
 }
@@ -420,6 +464,12 @@ export function ownSummary(doc, viewer, extra, editRevision = 0) {
     linkRoom: Math.max(0, MAX_LINKS - links.length),
     hasContact: contactOf(kept[mine]).length + added.contact.length > 0,
   };
+}
+
+// What the viewer could remove from their own entry: the kinds it has at all.
+export function ownRemovable(doc, viewer) {
+  const { kept, mine, standIn } = prepare(doc, viewer);
+  return mine !== -1 && !standIn ? hideableOn(kept[mine]) : [];
 }
 
 // The links the viewer's own entry has from their introduction. These are fixed: saving additions

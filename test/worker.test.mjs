@@ -951,87 +951,6 @@ test('an introduction with more than six links keeps profiles and sites before s
   assert.deepEqual(shown.map((link) => link.url), many.slice(0, 6).map((link) => link.url));
 });
 
-test('a member can hide their age and location: under the name, in the intro and from search', async (t) => {
-  fakeDiscord(t);
-  const rest = 'A second paragraph that only arrives on request, with plenty more text in it besides so that it is worth keeping behind the Read more button for this test.';
-  const opening = 'Hey, I am Maya, 17, from Toronto. I build small tools for my school and write about what I learn along the way, mostly for fun, and I would like to meet people who do the same.';
-  const students = [
-    { id: '42', name: 'Maya', discord: 'maya', age: 17, location: 'Toronto, Canada', posted: '2026-11-03', intro: opening + '\n\n' + rest,
-      cuts: { age: [[', 17', '']], location: [[', from Toronto', '']], both: [[', 17, from Toronto', '']] } },
-    { id: '7', name: 'Kenji', discord: 'kenji', age: 16, location: 'Osaka', posted: '2026-11-02', intro: 'I am Kenji, 16, in Osaka.',
-      cuts: { age: [[', 16', '']], location: [[', in Osaka', '']] } },
-    { id: '8', name: 'Lukas', discord: 'lukas', posted: '2026-11-01', intro: 'I am Lukas and I like maps.' },
-  ];
-  const env = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students }) } });
-  const maya = await signIn(env, 'member');     // Discord id 42
-  const other = await signIn(env, 'norole');    // Discord id 44, no entry
-  const list = async (cookies, query = '') => (await get(env, '/api/directory' + query, cookies)).json();
-  const entryOf = async (cookies, name, query = '?sort=new') => (await list(cookies, query)).entries.find((person) => person.name === name);
-  const fullIntro = async (cookies, name) => {
-    const data = await list(cookies, '?sort=new');
-    const person = data.entries.find((entry) => entry.name === name);
-    return (await (await get(env, `/api/entry?key=${person.key}&v=${data.version}`, cookies)).json()).intro;
-  };
-
-  // Nothing hidden to begin with. Only your own entry says what can be hidden.
-  let mine = await entryOf(maya.cookies, 'Maya');
-  assert.deepEqual([mine.age, mine.location, mine.hide, mine.canHide], [17, 'Toronto, Canada', [], ['age', 'location']]);
-  assert.equal((await entryOf(maya.cookies, 'Kenji')).canHide, undefined);
-  assert.equal((await entryOf(other.cookies, 'Maya')).hide, undefined);
-
-  // Hiding the age takes it from under the name and takes the words out of the intro, for everyone.
-  const saved = await post(env, '/api/me', { links: [], contact: [], hide: ['age', 'name', 'discord'], revision: 0 }, maya.cookies);
-  assert.equal(saved.status, 200);
-  assert.deepEqual((await saved.json()).hide, ['age']);
-  for (const cookies of [maya.cookies, other.cookies]) {
-    const seen = await entryOf(cookies, 'Maya');
-    assert.deepEqual([seen.age, seen.location], [null, 'Toronto, Canada']);
-    assert.equal(seen.excerpt, 'Hey, I am Maya, from Toronto. I build small tools for my school and write about what I learn along the way, mostly for fun, and I would like to meet people who do the same.');
-    assert.doesNotMatch(await fullIntro(cookies, 'Maya'), /17/);
-  }
-  mine = await entryOf(maya.cookies, 'Maya');
-  assert.deepEqual([mine.hide, mine.canHide, mine.editRevision], [['age'], ['age', 'location'], 1]);
-  // Nobody else's entry is touched.
-  assert.deepEqual([(await entryOf(other.cookies, 'Kenji')).age, (await entryOf(other.cookies, 'Kenji')).excerpt], [16, 'I am Kenji, 16, in Osaka.']);
-  // The location is still found by search; the hidden age is not.
-  assert.equal((await list(other.cookies, '?q=toronto')).matched, 1);
-  assert.equal((await list(other.cookies, '?q=17')).matched, 0);
-
-  // Hiding both uses the wording labelled for that case.
-  assert.equal((await post(env, '/api/me', { links: [], contact: [], hide: ['location', 'age'], revision: 1 }, maya.cookies)).status, 200);
-  const both = await entryOf(other.cookies, 'Maya');
-  assert.deepEqual([both.age, both.location], [null, null]);
-  assert.match(both.excerpt, /^Hey, I am Maya\. I build small tools/);
-  assert.match(await fullIntro(other.cookies, 'Maya'), /^Hey, I am Maya\. I build small tools[^]*Read more button for this test\.$/);
-  assert.equal((await list(other.cookies, '?q=toronto')).matched, 0);
-  assert.equal((await list(other.cookies, '?q=maya')).matched, 1);
-
-  // A save from a page that knows nothing about hiding (no "hide" in it) leaves the choice alone.
-  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], revision: 2 }, maya.cookies)).status, 200);
-  assert.equal(env.DB.rows.get('42').hide, '["age","location"]');
-  assert.equal((await entryOf(other.cookies, 'Maya')).age, null);
-
-  // If what members hide cannot be read, every age and location is left out rather than risk showing one.
-  env.DB.unreadable = true;
-  const kenji = await entryOf(other.cookies, 'Kenji');
-  assert.deepEqual([kenji.age, kenji.location, kenji.excerpt], [null, null, 'I am Kenji.']);
-  assert.equal(await fullIntro(other.cookies, 'Kenji'), 'I am Kenji.');
-  assert.equal((await list(other.cookies, '?q=osaka')).matched, 0);
-  env.DB.unreadable = false;
-  assert.equal((await entryOf(other.cookies, 'Kenji')).age, 16);
-
-  // Showing everything again, with nothing added either, leaves no row behind.
-  assert.equal((await post(env, '/api/me', { links: [], contact: [], hide: [], revision: 3 }, maya.cookies)).status, 200);
-  assert.equal(env.DB.rows.size, 0);
-  const back = await entryOf(other.cookies, 'Maya');
-  assert.deepEqual([back.age, back.location, back.excerpt], [17, 'Toronto, Canada', opening]);
-
-  // An entry with no age or location has nothing to hide.
-  const plain = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'Hello there.' }] }) } });
-  const session = await signIn(plain, 'member');
-  assert.deepEqual((await (await get(plain, '/api/directory', session.cookies)).json()).entries[0].canHide, []);
-});
-
 test('saving is refused for anyone who is not a signed-in member using the page', async (t) => {
   fakeDiscord(t);
   const env = withDb({ DETAIL_LIMITER: { limit: async ({ key }) => ({ success: !(key === 'edit:42' && ++env.edits > 2) }) } });
@@ -1196,4 +1115,127 @@ test('a selected introduction is published once, grouped by author and restricte
   await sendAction(action);
   assert.equal(replies.pop(), 'This entry is unavailable.');
   assert.equal((await (await get(env, '/api/directory', viewer)).json()).total, 0);
+});
+
+test('a member can remove their age, school year and location for good', { skip: !sqlite }, async (t) => {
+  fakeDiscord(t);
+  const rest = 'A second paragraph that only arrives on request, with plenty more text in it besides so that it is worth keeping behind the Read more button for this test.';
+  const opening = 'Hey, I am Maya, 17, a junior, from Toronto. I build small tools for my school and write about what I learn along the way, mostly for fun, and I would like to meet people who do the same.';
+  const students = [
+    { id: '42', name: 'Maya', discord: 'maya', age: 17, location: 'Toronto, Canada', posted: '2026-11-03', intro: opening + '\n\n' + rest,
+      cuts: { age: [[', 17', '']], grade: [[', a junior', '']], location: [[', from Toronto', '']] } },
+    { id: '7', name: 'Kenji', discord: 'kenji', age: 16, location: 'Osaka', posted: '2026-11-02', intro: 'I am Kenji, 16, in Osaka.',
+      cuts: { age: [[', 16', '']], location: [[', in Osaka', '']] } },
+    { id: '8', name: 'Lukas', discord: 'lukas', posted: '2026-11-01', intro: 'I am Lukas and I like maps.' },
+  ];
+  const env = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => JSON.stringify({ students }) } });
+  const maya = await signIn(env, 'member');     // Discord id 42
+  const other = await signIn(env, 'norole');    // Discord id 44, no entry
+  const list = async (cookies, query = '') => (await get(env, '/api/directory' + query, cookies)).json();
+  const entryOf = async (cookies, name, query = '?sort=new') => (await list(cookies, query)).entries.find((person) => person.name === name);
+  const fullIntro = async (cookies, name) => {
+    const data = await list(cookies, '?sort=new');
+    const person = data.entries.find((entry) => entry.name === name);
+    return (await (await get(env, `/api/entry?key=${person.key}&v=${data.version}`, cookies)).json()).intro;
+  };
+  const stored = async () => (await env.DB.prepare('SELECT hide FROM additions WHERE member_id = ?').bind('42').first() || {}).hide;
+
+  // Nothing removed to begin with. Only your own entry says what can be removed.
+  let mine = await entryOf(maya.cookies, 'Maya');
+  assert.deepEqual([mine.age, mine.location, mine.hide, mine.canHide], [17, 'Toronto, Canada', [], ['age', 'grade', 'location']]);
+  assert.equal((await entryOf(maya.cookies, 'Kenji')).canHide, undefined);
+  assert.equal((await entryOf(other.cookies, 'Maya')).hide, undefined);
+
+  // Removing the age takes it from under the name and takes the words out of the intro, for everyone.
+  const saved = await post(env, '/api/me', { links: [], contact: [], hide: ['age', 'name', 'discord'], revision: 0 }, maya.cookies);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).hide, ['age']);
+  for (const cookies of [maya.cookies, other.cookies]) {
+    const seen = await entryOf(cookies, 'Maya');
+    assert.deepEqual([seen.age, seen.location], [null, 'Toronto, Canada']);
+    assert.match(seen.excerpt, /^Hey, I am Maya, a junior, from Toronto\. I build small tools/);
+    assert.doesNotMatch(await fullIntro(cookies, 'Maya'), /17/);
+  }
+  mine = await entryOf(maya.cookies, 'Maya');
+  assert.deepEqual([mine.hide, mine.canHide, mine.editRevision], [['age'], ['grade', 'location'], 1]);
+  // Nobody else's entry is touched, and the removed age is not found by search.
+  assert.deepEqual([(await entryOf(other.cookies, 'Kenji')).age, (await entryOf(other.cookies, 'Kenji')).excerpt], [16, 'I am Kenji, 16, in Osaka.']);
+  assert.equal((await list(other.cookies, '?q=toronto')).matched, 1);
+  assert.equal((await list(other.cookies, '?q=17')).matched, 0);
+
+  // There is no way back: sending an empty list, or leaving it out, removes nothing from what is removed.
+  for (const body of [{ links: [], contact: [], hide: [], revision: 1 }, { links: ['a.example'], contact: [], revision: 2 }]) {
+    const again = await post(env, '/api/me', body, maya.cookies);
+    assert.equal(again.status, 200);
+    assert.deepEqual((await again.json()).hide, ['age']);
+  }
+  assert.equal(await stored(), '["age"]');
+  assert.equal((await entryOf(other.cookies, 'Maya')).age, null);
+
+  // School year and location go the same way, and add to what is already removed.
+  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], hide: ['location'], revision: 3 }, maya.cookies)).status, 200);
+  assert.equal(await stored(), '["age","location"]');
+  let seen = await entryOf(other.cookies, 'Maya');
+  assert.deepEqual([seen.age, seen.location], [null, null]);
+  assert.match(seen.excerpt, /^Hey, I am Maya, a junior\. I build small tools/);
+  assert.equal((await list(other.cookies, '?q=toronto')).matched, 0);
+  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], hide: ['grade'], revision: 4 }, maya.cookies)).status, 200);
+  assert.equal(await stored(), '["age","grade","location"]');
+  assert.match(await fullIntro(other.cookies, 'Maya'), /^Hey, I am Maya\. I build small tools[^]*Read more button for this test\.$/);
+  assert.deepEqual((await entryOf(maya.cookies, 'Maya')).canHide, []);
+  assert.equal((await list(other.cookies, '?q=junior')).matched, 0);
+  assert.equal((await list(other.cookies, '?q=maya')).matched, 1);
+
+  // Taking the last link away does not delete the record of what was removed.
+  assert.equal((await post(env, '/api/me', { links: [], contact: [], hide: [], revision: 5 }, maya.cookies)).status, 200);
+  assert.equal(await stored(), '["age","grade","location"]');
+
+  // Something an entry does not have cannot be marked as removed.
+  const plain = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'Hello there.' }] }) } });
+  const session = await signIn(plain, 'member');
+  assert.deepEqual((await (await get(plain, '/api/directory', session.cookies)).json()).entries[0].canHide, []);
+  assert.deepEqual((await (await post(plain, '/api/me', { links: [], contact: [], hide: ['age', 'grade'], revision: 0 }, session.cookies)).json()).hide, []);
+  assert.equal((await plain.DB.prepare('SELECT COUNT(*) AS n FROM additions').first()).n, 0);
+});
+
+test('if what members removed cannot be read, every age, school year and location is left out', async (t) => {
+  fakeDiscord(t);
+  const students = [{ id: '7', name: 'Kenji', discord: 'kenji', age: 16, location: 'Osaka', posted: '2026-11-02', intro: 'I am Kenji, 16, a sophomore, in Osaka.',
+    cuts: { age: [[', 16', '']], grade: [[', a sophomore', '']], location: [[', in Osaka', '']] } }];
+  const env = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students }) } });
+  const { cookies } = await signIn(env, 'member');
+  const kenji = async () => (await (await get(env, '/api/directory', cookies)).json()).entries[0];
+  assert.deepEqual([(await kenji()).age, (await kenji()).excerpt], [16, 'I am Kenji, 16, a sophomore, in Osaka.']);
+  env.DB.unreadable = true;
+  const hidden = await kenji();
+  assert.deepEqual([hidden.age, hidden.location, hidden.excerpt], [null, null, 'I am Kenji.']);
+  assert.equal((await (await get(env, '/api/directory?q=osaka', cookies)).json()).matched, 0);
+  env.DB.unreadable = false;
+  assert.equal((await kenji()).age, 16);
+});
+
+test('removing a detail also deletes the messages a member saved from Discord, which are not labelled', { skip: !sqlite }, async (t) => {
+  fakeDiscord(t);
+  const students = [{ id: '42', name: 'Maya', discord: 'maya', age: 17, posted: '2026-11-03', intro: 'I am Maya, 17.', cuts: { age: [[', 17', '']] } }];
+  const env = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => JSON.stringify({ students, optOut: [] }) } });
+  const { cookies } = await signIn(env, 'member');
+  const mine = async () => (await (await get(env, '/api/directory', cookies)).json()).entries[0];
+  await mine();   // sets the tables up
+  await env.DB.prepare('INSERT INTO catalog_messages (message_id, member_id, username, name, intro, posted) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('900', '42', 'maya', 'Maya', 'Also: I turned 17 in March.', '2026-11-04').run();
+  await env.DB.prepare('INSERT INTO catalog_messages (message_id, member_id, username, name, intro, posted) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('901', '7', 'kenji', 'Kenji', 'Someone else entirely.', '2026-11-04').run();
+  let entry = await mine();
+  assert.equal(entry.savedMessages, true);
+  assert.match(entry.excerpt, /I turned 17 in March/);
+
+  // A save that removes nothing leaves them alone.
+  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], hide: [], revision: 0 }, cookies)).status, 200);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM catalog_messages').first()).n, 2);
+
+  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], hide: ['age'], revision: 1 }, cookies)).status, 200);
+  const left = await env.DB.prepare('SELECT member_id FROM catalog_messages').all();
+  assert.deepEqual(left.results.map((row) => row.member_id), ['7']);
+  entry = await mine();
+  assert.deepEqual([entry.age, entry.excerpt, entry.savedMessages], [null, 'I am Maya.', undefined]);
 });

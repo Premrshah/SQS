@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { applyRemovals, readRemovals } from './removals.mjs';
 
 const API_URL = process.env.TYPESAFE_API_URL || 'https://api.typesafe.ai/v1/systemone';
 const MODEL = process.env.JEV_MODEL || 'jev-latest';
@@ -102,6 +103,21 @@ try {
 } catch (error) {
   console.error(`Could not read ${file}: ${error.message}`);
   process.exit(1);
+}
+// Nothing a member has removed from their entry is sent for scoring: it is deleted from the
+// working copy first. (Only for the real directory; other files have no members behind them.)
+if (file === 'private/directory.json' && !dryRun) {
+  let rewritten = 0;
+  try {
+    rewritten = applyRemovals(directory, readRemovals('--remote'));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  if (rewritten) {
+    writeFileSync(file, JSON.stringify(directory, null, 2) + '\n');
+    console.log(`Deleted what ${rewritten} member${rewritten === 1 ? '' : 's'} removed from their entr${rewritten === 1 ? 'y' : 'ies'} before scoring.`);
+  }
 }
 const optOut = new Set(directory.optOut || []);
 const people = (directory.students || []).filter((s) => s && s.id && !optOut.has(s.id) && !optOut.has(s.discord));

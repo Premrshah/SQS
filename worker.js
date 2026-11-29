@@ -4,7 +4,7 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { cleanAdditions, cleanHide, detailView, listView, ownEntryId, ownIntroLinks, ownSummary, versionOf } from './public-view.js';
+import { HIDEABLE, cleanAdditions, cleanHide, detailView, listView, ownEntryId, ownIntroLinks, ownRemovable, ownSummary, versionOf } from './public-view.js';
 
 import { appendUpdate, catalogSchema, includeMessages, updateDates, updatesFor } from './catalog-storage.js';
 import { discordCommand } from './discord-command.js';
@@ -215,9 +215,9 @@ async function additionsFor(env, memberIds) {
   return found;
 }
 
-// Who has chosen to hide their age or location: a Map of Discord id -> ['age', 'location'].
+// Who has removed their age, school year or location: a Map of Discord id -> kinds removed.
 // Unlike additions, this fails closed. If it cannot be read the answer is null, and the view then
-// hides every age and location rather than show one that somebody turned off.
+// hides all of those for everyone rather than show one that somebody turned off.
 async function hiddenChoices(env) {
   const found = new Map();
   if (!env.DB) return found;
@@ -227,11 +227,11 @@ async function hiddenChoices(env) {
     for (const row of results || []) {
       let kinds = null;
       try { kinds = cleanHide(JSON.parse(row.hide)); } catch { /* unreadable: treated as hiding everything */ }
-      found.set(row.member_id, kinds || ['age', 'location']);
+      found.set(row.member_id, kinds || HIDEABLE);
     }
     return found;
   } catch (error) {
-    console.error('Could not read what members hide; hiding every age and location for this request:', error);
+    console.error('Could not read what members hide; hiding every age, school year and location for this request:', error);
     return null;
   }
 }
@@ -283,11 +283,11 @@ async function entry(request, env) {
   return json(response);
 }
 
-// A member replaces the links and contact details they added to their own entry, and says whether
-// their age or location is hidden. The body is the complete new set:
-// { links: [address, ...], contact: [{ label, value }, ...], hide: ['age', 'location'] }. A body
-// without "hide" (a page opened before hiding existed) leaves that choice as it was. Only the
-// signed-in member's own entry can be changed; whose entry that is comes from their session, never the body.
+// A member replaces the links and contact details they added to their own entry, and may remove
+// their age, school year or location. The body is the complete new set of additions plus what to
+// remove: { links: [address, ...], contact: [{ label, value }, ...], hide: ['age', 'grade', 'location'] }.
+// Removing is one-way: "hide" only ever adds to what is already removed. Only the signed-in
+// member's own entry can be changed; whose entry that is comes from their session, never the body.
 async function saveMine(request, env) {
   const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
   if (refusal) return refusal;
@@ -315,12 +315,14 @@ async function saveMine(request, env) {
 
   const db = await database(env);
   const { links, contact } = checked.value;
-  let hide = cleanHide(body.hide);
-  if (!hide) {
-    // Not said: keep what is stored.
-    const kept = revision > 0 ? await db.prepare('SELECT hide FROM additions WHERE member_id = ?').bind(memberId).first() : null;
-    try { hide = cleanHide(JSON.parse((kept && kept.hide) || '[]')) || []; } catch { hide = ['age', 'location']; }
-  }
+  // A removal is permanent. What a member sends can add to what they have removed, never take
+  // any of it back, and only things their entry actually has can be removed.
+  const stored = revision > 0 ? await db.prepare('SELECT hide FROM additions WHERE member_id = ?').bind(memberId).first() : null;
+  let removed;
+  try { removed = cleanHide(JSON.parse((stored && stored.hide) || '[]')) || []; } catch { removed = [...HIDEABLE]; }
+  const removable = ownRemovable(doc, viewer);
+  const asked = (cleanHide(body.hide) || []).filter((kind) => removable.includes(kind));
+  const hide = cleanHide([...removed, ...asked]);
   let result = null;
   let nextRevision = 0;
   if (links.length || contact.length || hide.length) {
@@ -339,6 +341,12 @@ async function saveMine(request, env) {
   }
   if (result && Number(result.meta && result.meta.changes) !== 1) {
     return json({ error: 'stale', message: 'Your entry changed in another tab. The latest version has been reloaded.' }, 409);
+  }
+  // Messages the member saved from Discord are kept as they were written, with nothing marked in
+  // them, so they cannot be searched for what was just removed. They are deleted instead. This
+  // comes after the removal is recorded: from that point they are no longer shown either way.
+  if (hide.length > removed.length) {
+    await db.prepare('DELETE FROM catalog_messages WHERE member_id = ?').bind(memberId).run();
   }
   return json(ownSummary(doc, viewer, { ...checked.value, hide }, nextRevision));
 }

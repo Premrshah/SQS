@@ -44,6 +44,8 @@ if (args[1] === 'd1') {
   if (process.env.FAIL_D1) { console.error('D1 unavailable error'); process.exit(1); }
   const sql = args[args.indexOf('--command') + 1] || '';
   if (/^SELECT COUNT/.test(sql)) process.stdout.write(JSON.stringify([{ results: [{ count: 0 }] }]));
+  // What members have removed from their entries, when a test supplies it.
+  if (/FROM additions WHERE hide/.test(sql) && process.env.REMOVALS) process.stdout.write(process.env.REMOVALS);
   process.exit(0);
 }
 process.exit(2);
@@ -96,5 +98,50 @@ test('an incomplete erasure exits unsuccessfully and clears local Wrangler snaps
     assert.match(result.stderr, /Deletion was not completed.*D1/s);
     assert.equal(existsSync(join(box.root, '.wrangler/state')), false);
     assert.equal(existsSync(join(box.root, 'private/.maintenance.lock')), false);
+  } finally { box.cleanup(); }
+});
+
+test('pull, push and the removals command delete what a member removed, from every stored copy', () => {
+  const box = sandbox();
+  try {
+    const person = { id: '42', name: 'Maya', age: 17, location: 'Toronto', subjects: [], intro: "I'm Maya, 17, from Toronto.",
+      cuts: { age: [[', 17', '']], location: [[', from Toronto', '']] } };
+    const withHer = JSON.stringify({ ...DIRECTORY, students: [...DIRECTORY.students, person] });
+    const REMOVALS = JSON.stringify([{ results: [{ member_id: '42', hide: '["age"]' }], success: true }]);
+    const kv = () => JSON.parse(readFileSync(join(box.root, 'kv-state.json'), 'utf8'));
+    const local = () => readFileSync(join(box.root, 'private/directory.json'), 'utf8');
+
+    // A pull never brings the removed words onto this computer.
+    box.state({ directory: withHer });
+    assert.equal(box.run(DATA, ['pull'], { REMOVALS }).status, 0);
+    assert.doesNotMatch(local(), /17/);
+    assert.match(local(), /I'm Maya, from Toronto\./);
+
+    // A push from a copy that still has them deletes them first, and from the backup it makes too.
+    writeFileSync(join(box.root, 'private/directory.json'), JSON.stringify({ ...JSON.parse(withHer), updated: '2026-11-29' }));
+    const pushed = box.run(DATA, ['push'], { REMOVALS });
+    assert.equal(pushed.status, 0, pushed.stderr);
+    const after = kv();
+    assert.doesNotMatch(JSON.stringify(after), /17/);
+    assert.equal(Object.keys(after).filter((key) => key.startsWith('backup:')).length, 1);
+    assert.doesNotMatch(local(), /17/);
+    const stored = JSON.parse(after.directory).students.find((student) => student.id === '42');
+    assert.deepEqual([stored.age, stored.location, stored.cuts, stored.texts], [null, 'Toronto', undefined, { location: "I'm Maya." }]);
+
+    // The command on its own cleans what is stored and every backup, old ones included.
+    box.state({ directory: withHer, 'backup:2026-01-01T00:00:00Z': withHer, 'backup:2026-02-01T00:00:00Z': JSON.stringify(DIRECTORY) });
+    writeFileSync(join(box.root, 'private/directory.json'), withHer);
+    const cleaned = box.run(DATA, ['removals'], { REMOVALS });
+    assert.equal(cleaned.status, 0, cleaned.stderr);
+    assert.match(cleaned.stdout, /1 member has removed something\. Rewrote 1 entry in the stored directory, 1 backup, and 1 entry/);
+    assert.doesNotMatch(JSON.stringify(kv()), /17/);
+    assert.doesNotMatch(local(), /17/);
+    assert.equal(existsSync(join(box.root, 'private/.removals.json')), false);
+
+    // If the record of removals cannot be read, nothing is pulled or pushed.
+    writeFileSync(join(box.root, 'private/directory.json'), withHer);
+    const blind = box.run(DATA, ['push'], { FAIL_D1: '1' });
+    assert.notEqual(blind.status, 0);
+    assert.match(blind.stderr, /Could not read what members have removed/);
   } finally { box.cleanup(); }
 });
