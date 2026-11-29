@@ -15,7 +15,7 @@ intro in full, searchable by subject, with their links and any contact details t
 - **The data is not in this repository.** The directory is one JSON document in Cloudflare Workers KV,
   and the links and contact details members add to their own entries are in a small D1 database.
   This repo holds only the code and a set of fictional demo entries.
-- **Small.** One Worker (`worker.js`), two HTML pages, no framework and no build step. Runs on
+- **Small.** One Worker (`worker.js`), plain HTML pages, no framework and no build step. Runs on
   Cloudflare's free plan.
 
 ## How it fits together
@@ -25,6 +25,9 @@ intro in full, searchable by subject, with their links and any contact details t
 | `worker.js` | Discord sign-in, the membership check, and the gate in front of everything else. |
 | `public-view.js` | Decides what may leave the server: a page of summaries, or one person's details. |
 | `public/index.html` | The directory page. |
+| `public/profile.html`, `public/profile.js` | Member profiles, project setup and the project feed. |
+| `public/catalog-client.js` | Shared safe DOM rendering, API requests and post editing controls. |
+| `projects.js` | Project storage, validation, pagination and owner-only update writes. |
 | `public/login.html` | The sign-in page. |
 | `public/privacy.html` | The privacy policy, served at `/privacy` without signing in. |
 | `public/embed.png` | The picture shown when the site's link is pasted somewhere (1200×630). |
@@ -142,12 +145,65 @@ treatment and no additional copy of the extracted personal fields is stored. Cur
 on an existing entry take precedence. Selections from an author with a recorded privacy choice are
 declined. Peer rankings are calculated separately by the bulk matching process.
 
-## Profile updates
+## Member profiles and SQS projects
 
-Members can choose **Add update** on their own entry. The date index sits above the introduction.
-Expanding the entry shows its numbered updates in posting order. Updates live in D1 and survive
-bulk imports. Their dates use Pacific time. The deletion command removes both selected messages and
-profile updates.
+Each directory entry links to a member profile. The profile keeps their introduction and earlier
+personal updates in About, alongside a separate SQS project and project update feed. Each member
+can set up one project with a required title, optional description, and up to six resource links.
+Google Drive, GitHub, and demo links open externally; their sharing settings still apply.
+
+Members can post, edit, and delete their own updates. Project updates show newest first, load 20
+at a time, and keep their original Pacific posting date when edited. Earlier personal updates stay
+with introductions and can also be edited or deleted. Edits check revisions to avoid overwriting
+changes from another tab. Posting retries do not create duplicates. Deleting an update erases its
+body and retains a content-free retry marker; full account erasure removes that marker too.
+
+Projects and both types of updates live in D1 and survive bulk directory imports. Project content
+is not included in directory search or sent for peer matching. The directory displays only the
+project title and latest project post date. All profile pages, browser modules and project data require Discord
+membership, and edits belong to the account in the signed session. Profile links use a stable
+hashed member key in a URL fragment so profile selections do not enter page request addresses.
+
+### Local preview without account access
+
+```sh
+npm ci
+npm run dev:preview
+```
+
+Open <http://localhost:8787>. This preview requires Node 24+ for built-in SQLite.
+It runs the actual Worker and frontend through a local-only Node adapter, using fictional demo
+members and sample project updates. The yellow banner lets you switch members to try owner and
+reader views. Sample resource links point to the service homepages, not actual shared documents.
+Edits persist in git-ignored `private/preview.sqlite`; remove that disposable file while the server
+is stopped to reset it. This command never reads Cloudflare credentials, contacts Discord, or writes
+to a cloud database. It rejects foreign Host/Origin headers and cross-site requests. The adapter binds to the loopback interface and is not part of the deployed Worker.
+
+`npm run dev` still starts Wrangler with real Discord sign-in and local Cloudflare emulators.
+
+### Owner deployment: explicit database migration
+
+The project feature does **not** apply its schema automatically. The PR includes
+`migrations/0001_member_projects.sql`; only the project owner should apply it to production.
+Until it is applied, introductions and earlier updates remain readable, while project controls are
+unavailable. The former generic Add update endpoint asks older tabs to reload instead of posting
+new updates into introductions.
+
+1. Review the SQL, back up D1 using the owner's normal backup process, and test the migration
+   against a local copy first. It preserves existing update bodies, dates and IDs as `legacy` posts.
+2. Apply the migration to the local emulator when testing through Wrangler:
+   `npx wrangler d1 migrations apply DB --local`.
+3. As the owner, during a maintenance window, apply the migration to production with
+   `npx wrangler d1 migrations apply DB --remote`, then deploy the reviewed Worker. The Cloudflare
+   migration ledger records the migration; do not execute the SQL repeatedly by hand.
+4. Check sign-in, a profile, project setup, posting, and a second member's read-only view. Existing
+   updates should still appear in introductions. No production data or migration is needed to
+   review the PR using the fictional local preview.
+
+Use a maintenance window because the old Worker does not distinguish project and legacy posts.
+After project posts exist, do not roll back to an old Worker that displays every update inside the
+introduction; retain the new filtering when preparing a rollback. The deletion command includes
+projects and verifies their removal along with all member updates.
 
 ## Updating the directory
 

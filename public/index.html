@@ -119,6 +119,20 @@
   .more { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   .links { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 14px; font-size: 15px; overflow-wrap: anywhere; }
 
+  .project-preview { border-left: 4px solid var(--mark); padding: 0 0 0 12px; margin-bottom: 22px; display: flex; flex-direction: column; align-items: flex-start; }
+  .project-label { font-size: 11px; letter-spacing: .09em; font-weight: 700; color: var(--quiet); }
+  .project-preview a { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+  .project-date { font-size: 13px; color: var(--quiet); margin-top: 4px; }
+  .intro .post { border-top: 1px solid var(--quiet); padding-top: 16px; margin-top: 20px; white-space: normal; }
+  .post-meta { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--quiet); }
+  .post .copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .post .actions { display: flex; gap: 14px; font-size: 14px; margin: 10px 0; }
+  .post .actions button { text-decoration: underline; }
+  .post label { display: block; font-size: 14px; }
+  .post textarea { display: block; width: 100%; min-height: 100px; font: inherit; padding: 8px; color: inherit; background: var(--paper); }
+  .post .notice { padding: 4px 8px; background: var(--mark); color: var(--on-mark); }
+
+
   /* Your own entry leads the register. A badge is a label given to an entry, such as staff. */
   .you, .badge { display: inline-block; margin: 0 6px 6px 0; padding: 1px 6px; font-size: 13px; font-weight: 700; }
   .you { background: var(--mark); color: var(--on-mark); }
@@ -230,8 +244,10 @@
   </footer>
 </div>
 
-<script>
+<script type="module">
+import { updateCard } from "/catalog-client.js";
 (function () {
+  try { var returnTo = sessionStorage.getItem('sqs-return'); if (/^\/profile#[0-9a-f]{64}$/.test(returnTo || '')) { sessionStorage.removeItem('sqs-return'); location.replace(returnTo); return; } } catch (e) {}
   var $ = function (id) { return document.getElementById(id); };
 
   // What the reader has asked for. An empty sort lets the server choose: "For you" when the
@@ -243,7 +259,6 @@
   var details = new Map();   // full intro and contact details, fetched one person at a time
   var open = new Set();      // intros currently shown in full
   var latest = 0;            // only the newest request is allowed to draw
-  var draftUpdate = null;
   var editing = false;       // whether the form for adding to your own entry is open
   var editNotice = '';       // explains a rejected edit after the latest entry is reloaded
   var loadingMore = false;   // a further page of the list is on its way
@@ -394,18 +409,6 @@
     return a;
   }
 
-  function updateText(update) {
-    if (!update.links || !update.links.length) return update.body;
-    var text = document.createDocumentFragment();
-    var cursor = 0;
-    update.links.forEach(function (link) {
-      text.append(update.body.slice(cursor, link.start), outsideLink(update.body.slice(link.start, link.end), link.href));
-      cursor = link.end;
-    });
-    text.append(update.body.slice(cursor));
-    return text;
-  }
-
   function entry(person, terms) {
     var li = el('li', 'entry row');
 
@@ -414,7 +417,8 @@
     if (person.you) side.append(el('span', 'you', 'You'));
     if (person.badge) side.append(el('span', 'badge', person.badge));
     var name = el('h2');
-    name.append(highlight(person.name, terms));
+    var profileLink = el('a'); profileLink.href = person.catalogProfileUrl || '/';
+    profileLink.append(highlight(person.name, terms)); name.append(profileLink);
     side.append(name);
 
     var facts = el('div', 'facts');
@@ -553,10 +557,17 @@
     // Right: their words, then where to find them. The opening of the intro comes with the list;
     // the rest of it, and any contact details, are fetched when the reader asks.
     var main = el('div', 'main');
-    var intro = el('p', 'intro');
+    var intro = el('div', 'intro');
     var links = el('div', 'links');
     var mine = el('div', 'mine');
     var composer = el('div', 'mine');
+    if (person.project) {
+      var preview = el('div', 'project-preview');
+      preview.append(el('span', 'project-label', 'SQS PROJECT'));
+      var projectLink = el('a', '', person.project.title); projectLink.href = person.catalogProfileUrl; preview.append(projectLink);
+      if (person.project.latest) preview.append(el('span', 'project-date', 'Updated ' + person.project.latest));
+      main.append(preview);
+    }
     main.append(intro, links, composer, mine);
     li.append(side, main);
 
@@ -687,81 +698,12 @@
 
     function paintComposer() {
       composer.replaceChildren();
-      composer.hidden = !(person.you && view.canEdit);
-      if (composer.hidden) return;
-      composer.classList.toggle('closed', !draftUpdate);
-      if (!draftUpdate) {
-        var add = el('button', '', 'Add update');
-        add.type = 'button';
-        add.addEventListener('click', function () {
-          need(person, add, function () {
-            open.add(detailKey(person));
-            draftUpdate = { text: '', requestId: crypto.randomUUID() };
-            paint();
-            composer.querySelector('textarea').focus();
-          });
-        });
-        composer.append(add);
-        return;
+      composer.hidden = !person.you;
+      if (person.catalogProfileUrl) {
+        var link = el('a', '', person.project ? 'Post a project update →' : 'Set up your SQS project →');
+        link.href = person.catalogProfileUrl;
+        composer.append(link);
       }
-      var draft = draftUpdate;
-      var form = el('form');
-      var input = el('textarea');
-      input.setAttribute('aria-label', 'Progress update');
-      input.maxLength = 4000;
-      input.required = true;
-      input.value = draft.text;
-      input.disabled = Boolean(draft.sending);
-      input.addEventListener('input', function () {
-        if (draft.text !== input.value) draft.requestId = crypto.randomUUID();
-        draft.text = input.value;
-      });
-      var post = el('button', '', draft.sending ? 'Posting…' : 'Post update');
-      post.type = 'submit';
-      var cancel = el('button', '', 'Cancel');
-      cancel.type = 'button';
-      post.disabled = cancel.disabled = Boolean(draft.sending);
-      cancel.addEventListener('click', function () {
-        draftUpdate = null;
-        paintComposer();
-        composer.querySelector('button').focus();
-      });
-      form.append(input, post, cancel);
-      composer.append(form);
-      if (draft.error) {
-        var error = el('p', 'mine-error', draft.error);
-        error.setAttribute('role', 'alert');
-        composer.append(error);
-      }
-      form.addEventListener('submit', async function (event) {
-        event.preventDefault();
-        if (draft.sending || !draft.text.trim()) return;
-        draft.sending = true;
-        draft.error = '';
-        paintComposer();
-        try {
-          var response = await send('/api/me/updates', { text: draft.text, requestId: draft.requestId });
-          if (response.status === 401) throw new Error('Sign in again to post your update.');
-          if (response.status === 429) throw new Error('Wait a minute and try again.');
-          var result = await response.json();
-          if (!response.ok) throw new Error(result.message || 'Could not post the update.');
-          draftUpdate = null;
-          var current = view.entries.find(function (p) { return p.you; });
-          if (current) {
-            current.updateDates = result.updates.map(function (u) { return u.day; });
-            var key = detailKey(current);
-            var cached = details.get(key);
-            if (cached) {
-              cached.updates = result.updates;
-              open.add(key);
-            }
-          }
-        } catch (error) {
-          draft.sending = false;
-          draft.error = error.message || 'Could not post. Try again.';
-        }
-        render();
-      });
     }
 
     function paint(focus) {
@@ -775,8 +717,18 @@
       intro.append(removable.length
         ? withMarks(full ? detail.intro : person.excerpt, full ? person.marks : person.excerptMarks)
         : highlight(full ? detail.intro : person.excerpt, terms));
-      if (full) (detail.updates || []).forEach(function (u, i) {
-        intro.append('\n\n', el('em', '', 'update #' + (i + 1) + ' (' + u.day + ')'), ' - ', updateText(u));
+      if (full) (detail.updates || []).forEach(function (update, index) {
+        intro.append(updateCard(update, {
+          editable: Boolean(person.you && update.id),
+          label: 'Earlier update #' + (index + 1),
+          onChange: function (replacement) {
+            detail.updates = replacement
+              ? detail.updates.map(function (item) { return item.id === update.id ? replacement : item; })
+              : detail.updates.filter(function (item) { return item.id !== update.id; });
+            person.updateDates = detail.updates.map(function (item) { return item.day; });
+            paint();
+          }
+        }));
       });
       if (person.more || dates.length) {
         // The highlighter on "Read more" means what was searched for is in the part not shown yet.
@@ -798,6 +750,7 @@
       }
 
       links.textContent = '';
+      if (person.catalogProfileUrl) { var profileLink = el('a', '', 'View profile →'); profileLink.href = person.catalogProfileUrl; links.append(profileLink); }
       person.links.forEach(function (link) { links.append(outsideLink(link.label, link.url)); });
       if (/^https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/.test(person.introUrl || '')) {
         var jump = outsideLink('Introduction', person.introUrl);

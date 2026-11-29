@@ -1,5 +1,6 @@
-import { find as findLinks } from 'linkifyjs';
 import { introductionFields } from './introduction-fields.js';
+import { linkedUpdate } from './projects.js';
+import { legacyUpdateFilter, updateColumns } from './update-schema.js';
 
 // Selected Discord messages and member posts live outside the bulk directory import.
 export const catalogSchema = [
@@ -55,7 +56,8 @@ export async function updateDates(db, memberIds) {
   const dates = new Map();
   if (!db || !memberIds.length) return dates;
   const marks = memberIds.map(() => '?').join(',');
-  const { results } = await db.prepare('SELECT member_id, day FROM profile_updates WHERE member_id IN (' + marks + ') ORDER BY seq')
+  const columns = await updateColumns(db);
+  const { results } = await db.prepare('SELECT member_id, day FROM profile_updates WHERE member_id IN (' + marks + ')' + legacyUpdateFilter(columns) + ' ORDER BY seq')
     .bind(...memberIds).all();
   for (const { member_id, day } of results) {
     if (!dates.has(member_id)) dates.set(member_id, []);
@@ -66,29 +68,8 @@ export async function updateDates(db, memberIds) {
 
 export async function updatesFor(db, memberId) {
   if (!db) return [];
-  const { results } = await db.prepare('SELECT day, body FROM profile_updates WHERE member_id = ? ORDER BY seq').bind(memberId).all();
-  return results.map(update => {
-    const links = findLinks(update.body, 'url', { defaultProtocol: 'https' })
-      .filter(link => /^https?:\/\//i.test(link.href))
-      .map(({ start, end, href }) => ({ start, end, href }));
-    return links.length ? { ...update, links } : update;
-  });
-}
-
-const pacificDate = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'numeric', day: 'numeric', year: '2-digit' });
-
-export async function appendUpdate(db, memberId, post) {
-  const body = typeof post?.text === 'string' ? post.text.trim() : '';
-  if (!body || body.length > 4000) return { status: 400, message: 'Write an update of 1 to 4,000 characters.' };
-  if (typeof post.requestId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(post.requestId)) {
-    return { status: 400, message: 'Reload your entry and try again.' };
-  }
-  await db.prepare(`INSERT INTO profile_updates (member_id, request_id, day, body)
-    SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM catalog_omissions WHERE member_id = ?)
-    ON CONFLICT(member_id, request_id) DO NOTHING`)
-    .bind(memberId, post.requestId, pacificDate.format(new Date()), body, memberId).run();
-  const saved = await db.prepare('SELECT body FROM profile_updates WHERE member_id = ? AND request_id = ?').bind(memberId, post.requestId).first();
-  if (!saved) return { status: 403, message: 'This entry is unavailable.' };
-  if (saved.body !== body) return { status: 409, message: 'An earlier version was posted. Reload to see it.' };
-  return { status: 200, updates: await updatesFor(db, memberId) };
+  const columns = await updateColumns(db);
+  const fields = columns.has('revision') ? 'seq AS id, day, body, revision' : 'day, body';
+  const { results } = await db.prepare(`SELECT ${fields} FROM profile_updates WHERE member_id = ?${legacyUpdateFilter(columns)} ORDER BY seq`).bind(memberId).all();
+  return results.map(linkedUpdate);
 }

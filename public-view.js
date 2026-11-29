@@ -574,8 +574,28 @@ export function detailView(doc, viewer, key, choices = new Map()) {
   return {
     memberId: student.id,   // for the server only
     build(extra) {
-      return { intro: introOf(student, hiddenFor(choices, student)), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
+      return fullDetails(student, choices, extra);
     },
+  };
+}
+
+function fullDetails(student, choices, extra) {
+  return {
+    intro: introOf(student, hiddenFor(choices, student)),
+    contact: mergeContact(contactOf(student), addedBy(extra).contact),
+  };
+}
+
+// Resolve profiles against the same opt-out and privacy boundary as the directory.
+export function memberProfile(doc, viewer, memberId, choices, extra) {
+  const { kept, mine, channelUrl } = prepare(doc, viewer);
+  const index = kept.findIndex(student => student.id === memberId);
+  if (index === -1) return null;
+  const student = kept[index];
+  return {
+    ...summary(student, index, channelUrl, [], index === mine, addedBy(extra, linksOf(student)),
+      Number(extra?.revision) || 0, hiddenFor(choices, student)),
+    ...fullDetails(student, choices, extra),
   };
 }
 

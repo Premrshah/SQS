@@ -4,10 +4,12 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { HIDEABLE, cleanAdditions, cleanHide, detailView, listView, ownEntryId, ownIntroLinks, ownRemovable, ownSummary, versionOf } from './public-view.js';
+import { HIDEABLE, cleanAdditions, cleanHide, detailView, listView, memberProfile, ownEntryId, ownIntroLinks, ownRemovable, ownSummary, versionOf } from './public-view.js';
 
-import { appendUpdate, catalogSchema, includeMessages, updateDates, updatesFor } from './catalog-storage.js';
+import { catalogSchema, includeMessages, updateDates, updatesFor } from './catalog-storage.js';
 import { discordCommand } from './discord-command.js';
+import { changeUpdate, postProjectUpdate, projectFeed, projectFor, projectPreviews, projectsAvailable, saveProject } from './projects.js';
+import { profileIndex } from './profile-identity.js';
 
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
@@ -36,10 +38,11 @@ async function route(request, env, ctx) {
   }
   const url = new URL(request.url);
   // Everything is read-only except saving additions and deliberately ending a session.
-  const saving = request.method === 'POST' && ['/api/me', '/api/me/updates'].includes(url.pathname);
+  const saving = request.method === 'POST' && ['/api/me', '/api/me/updates', '/api/me/project', '/api/me/project/updates'].includes(url.pathname);
+  const updating = ['PATCH', 'DELETE'].includes(request.method) && /^\/api\/me\/updates\/[1-9]\d*$/.test(url.pathname);
   const loggingOut = request.method === 'POST' && url.pathname === '/auth/logout';
   const interaction = request.method === 'POST' && url.pathname === '/discord/interactions';
-  if (request.method !== 'GET' && !saving && !loggingOut && !interaction) return new Response('Method not allowed.', { status: 405 });
+  if (request.method !== 'GET' && !saving && !updating && !loggingOut && !interaction) return new Response('Method not allowed.', { status: 405 });
 
   // Discord accepts only the exact redirect address registered for the app, so every local
   // alias is sent to the one name that gets registered: localhost.
@@ -52,6 +55,7 @@ async function route(request, env, ctx) {
     url.protocol = 'https:';
     return redirect(url.toString(), [], 308);
   }
+  if (updating) return projectWrite(request, env, 'update', url.pathname.split('/').at(-1));
   switch (url.pathname) {
     case '/':
       return page(request, env, (await readSession(request, env)) ? '/index.html' : '/login.html');
@@ -62,10 +66,25 @@ async function route(request, env, ctx) {
       return directory(request, env);
     case '/api/entry':
       return entry(request, env);
+    case '/profile':
+      return page(request, env, (await readSession(request, env)) ? '/profile.html' : '/login.html');
+    case '/catalog-client.js':
+    case '/profile.js':
+      if (!await readSession(request, env)) return new Response(null, { status: 401 });
+      return script(request, env, url.pathname);
+    case '/api/profile':
+      return profile(request, env);
+    case '/api/project-updates':
+      return profile(request, env, true);
+    case '/api/me/project':
+      return saving ? projectWrite(request, env, 'project') : new Response(null, { status: 405 });
+    case '/api/me/project/updates':
+      return saving ? projectWrite(request, env, 'post') : new Response(null, { status: 405 });
     case '/api/me':
       return saving ? saveMine(request, env) : new Response('Method not allowed.', { status: 405 });
     case '/api/me/updates':
-      return saving ? postUpdate(request, env) : new Response(null, { status: 405 });
+      if (!saving) return new Response(null, { status: 405 });
+      return retireUpdates(request, env);
     case '/discord/interactions':
       return interaction ? discordCommand(request, env, baseDirectory, database, limitedText, ctx) : new Response(null, { status: 405 });
     case '/privacy':
@@ -94,16 +113,23 @@ async function route(request, env, ctx) {
 async function page(request, env, path) {
   const asset = await env.ASSETS.fetch(new URL(path, request.url));
   // Link-preview tags need full addresses, so the page says __ORIGIN__ and gets this site's own.
-  const html = (await asset.text()).replaceAll('__ORIGIN__', new URL(request.url).origin);
+  const nonce = randomToken();
+  const html = (await asset.text()).replaceAll('__ORIGIN__', new URL(request.url).origin)
+    .replace(/<script(?=[\s>])/g, '<script nonce="' + nonce + '"');
   return new Response(html, {
     status: asset.status,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': contentSecurityPolicy(nonce) },
   });
 }
 
 async function picture(request, env, path) {
   const asset = await env.ASSETS.fetch(new URL(path, request.url));
   return new Response(asset.body, { status: asset.status, headers: { 'Content-Type': 'image/png' } });
+}
+
+async function script(request, env, path) {
+  const asset = await env.ASSETS.fetch(new URL(path, request.url));
+  return new Response(asset.body, { status: asset.status, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
 }
 
 // Both data routes share the same three checks, in this order.
@@ -114,7 +140,9 @@ async function allow(request, env, limiter, what) {
   // Only the catalog page's own request is answered: not the address typed into a browser,
   // not another site, and not a script that has not bothered to imitate the page.
   const fetchSite = request.headers.get('Sec-Fetch-Site');
-  if (request.headers.get('X-Catalog-Page') !== '1' || (fetchSite && fetchSite !== 'same-origin')) {
+  const origin = request.headers.get('Origin');
+  if (request.headers.get('X-Catalog-Page') !== '1' || (fetchSite && fetchSite !== 'same-origin')
+      || (origin && origin !== new URL(request.url).origin)) {
     return { refusal: json({ error: 'page_only' }, 403) };
   }
 
@@ -255,6 +283,13 @@ async function directory(request, env) {
   // A member can add to their entry only if they have one of their own and there is somewhere to keep it.
   const canEdit = Boolean(env.DB && ownEntryId(doc, viewer));
   const page = list.build(additions);
+  const available = await projectsAvailable(env.DB);
+  const previews = available ? await projectPreviews(env.DB, list.memberIds) : new Map();
+  const identities = await profileIndex(doc);
+  page.entries.forEach((person, index) => {
+    person.catalogProfileUrl = '/profile#' + identities.byMember.get(list.memberIds[index]);
+    person.project = previews.get(list.memberIds[index]) || null;
+  });
   const dates = await updateDates(env.DB, list.memberIds).catch(() => {
     console.error('Could not load progress update dates.');
     return null;
@@ -264,7 +299,67 @@ async function directory(request, env) {
     const days = dates.get(list.memberIds[i]);
     if (days?.length) person.updateDates = days;
   });
-  return json({ version, canEdit, ...page });
+  return json({ version, canEdit, projectsAvailable: available, ...page });
+}
+
+async function resolveProfile(doc, key) {
+  if (!/^[0-9a-f]{64}$/.test(key || '')) return null;
+  return (await profileIndex(doc)).byKey.get(key) || null;
+}
+
+async function profile(request, env, feedOnly = false) {
+  const { refusal, viewer, asked } = await allow(request, env, env.DETAIL_LIMITER, 'detail');
+  if (refusal) return refusal;
+  const { doc } = await storedDirectory(request, env);
+  const memberId = await resolveProfile(doc, asked.get('key'));
+  if (!memberId) return json({ message: 'This profile is unavailable.' }, 404);
+  const choices = await hiddenChoices(env);
+  const additions = await additionsFor(env, [memberId]);
+  const person = memberProfile(doc, viewer, memberId, choices, additions.get(memberId));
+  if (!person) return json({ message: 'This profile is unavailable.' }, 404);
+  if (env.DB && await (await database(env)).prepare('SELECT member_id FROM catalog_omissions WHERE member_id = ?').bind(memberId).first()) {
+    return json({ message: 'This profile is unavailable.' }, 404);
+  }
+  const available = await projectsAvailable(env.DB);
+  if (feedOnly) {
+    if (!available) return json({ message: 'Projects are not available yet.' }, 503);
+    const { status = 200, ...feed } = await projectFeed(env.DB, memberId, asked.get('before'));
+    return json(feed, status);
+  }
+  const feed = available ? await projectFeed(env.DB, memberId) : { updates: [], next: null };
+  return json({ person, legacyUpdates: await updatesFor(env.DB, memberId),
+    project: available ? await projectFor(env.DB, memberId) : null, ...feed,
+    projectsAvailable: available, canEdit: Boolean(available && !doc.demo && person.you) });
+}
+
+async function retireUpdates(request, env) {
+  const { refusal } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
+  return refusal || json({ error: 'reload_required', message: 'Updates now live in your SQS project. Reload and open your profile to post.' }, 409);
+}
+
+async function projectWrite(request, env, action, id) {
+  const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
+  if (refusal) return refusal;
+  if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return json({ message: 'Send changes as JSON.' }, 415);
+  }
+  if (!await projectsAvailable(env.DB)) return json({ message: 'Projects are not available yet. The owner must apply the project migration.' }, 503);
+  const { doc } = await storedDirectory(request, env);
+  const memberId = doc.demo ? null : ownEntryId(doc, viewer);
+  if (!memberId) return json({ message: 'You need your own catalog entry to make changes.' }, 403);
+  const raw = await limitedText(request, 24 * 1024);
+  if (raw === null) return json({ message: 'That is too much to save.' }, 413);
+  let input;
+  try { input = JSON.parse(raw); } catch { return json({ message: 'Could not read these changes.' }, 400); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return json({ message: 'Send a JSON object.' }, 400);
+  let result;
+  switch (action) {
+    case 'project': result = await saveProject(env.DB, memberId, input); break;
+    case 'post': result = await postProjectUpdate(env.DB, memberId, input); break;
+    case 'update': result = await changeUpdate(env.DB, memberId, id, input, request.method === 'DELETE'); break;
+  }
+  const { status, ...body } = result;
+  return json(body, status);
 }
 
 // One person's full intro and contact details, on request and counted separately.
@@ -352,21 +447,6 @@ async function saveMine(request, env) {
     await db.prepare('DELETE FROM catalog_messages WHERE member_id = ?').bind(memberId).run();
   }
   return json(ownSummary(doc, viewer, { ...checked.value, hide }, nextRevision));
-}
-
-async function postUpdate(request, env) {
-  const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
-  if (refusal) return refusal;
-  if (!env.DB) return json({ message: 'Posting is unavailable.' }, 503);
-  const { doc } = await storedDirectory(request, env);
-  const memberId = ownEntryId(doc, viewer);
-  if (!memberId) return json({ message: 'You need a catalog entry to post an update.' }, 403);
-  const raw = await limitedText(request, 24 * 1024);
-  if (raw === null) return json({ message: 'This update is too long.' }, 413);
-  let post;
-  try { post = JSON.parse(raw); } catch { return json({ message: 'Could not read that update.' }, 400); }
-  const { status, ...result } = await appendUpdate(env.DB, memberId, post);
-  return json(result, status);
 }
 
 function json(data, status = 200, headers = {}) {
@@ -587,10 +667,12 @@ function withSecurityHeaders(response) {
   out.headers.set('Referrer-Policy', 'no-referrer');
   // Tells browsers to use https for this address from now on.
   out.headers.set('Strict-Transport-Security', 'max-age=31536000');
-  out.headers.set(
-    'Content-Security-Policy',
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " +
-      "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  );
+  if (!out.headers.has('Content-Security-Policy')) out.headers.set('Content-Security-Policy', contentSecurityPolicy());
   return out;
+}
+
+function contentSecurityPolicy(nonce) {
+  const scripts = nonce ? "'self' 'nonce-" + nonce + "'" : "'self'";
+  return "default-src 'none'; script-src " + scripts + "; style-src 'unsafe-inline'; img-src data:; "
+    + "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 }

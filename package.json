@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "dev:preview": "node --watch scripts/dev-preview.mjs",
     "deploy": "wrangler deploy",
     "test": "node --test",
     "data:pull": "node scripts/data.mjs pull",
@@ -13,6 +14,7 @@
     "data:forget": "node scripts/forget.mjs"
   },
   "devDependencies": {
+    "linkedom": "^0.18.15",
     "wrangler": "^4.169.0"
   },
   "dependencies": {

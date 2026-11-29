@@ -151,14 +151,14 @@ try {
   for (const id of ids) {
     const value = sqlText(id);
     d1('INSERT OR IGNORE INTO catalog_omissions(member_id) VALUES (' + value + ')');
-    const tables = d1("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('additions','profile_updates','catalog_messages')");
+    const tables = d1("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('additions','profile_updates','catalog_messages','member_projects')");
     for (const { name } of tables) {
       d1('DELETE FROM ' + name + ' WHERE member_id = ' + value);
       const [check] = d1('SELECT COUNT(*) AS remaining FROM ' + name + ' WHERE member_id = ' + value);
       if (check.remaining !== 0) throw new Error('D1 removal could not be verified in ' + name);
     }
   }
-  report.push('Selected introductions, profile updates and member additions removed from D1.');
+  report.push('Selected introductions, profile updates, SQS projects and member additions removed from D1.');
 } catch {
   failures.push('D1 deletion could not be verified. Rerun the command with the Discord ID.');
 }

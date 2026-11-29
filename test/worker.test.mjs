@@ -2,6 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../worker.js';
+import { updatesFor } from '../catalog-storage.js';
+import { d1Adapter } from '../scripts/sqlite-adapter.mjs';
+import { profileKey } from '../profile-identity.js';
 
 const ORIGIN = 'https://catalog.test';
 const GUILD = '1559963543581753444';
@@ -308,6 +311,8 @@ test('the list goes out as summaries, trimmed to what the page shows', async (t)
     introUrl: 'https://discord.com/channels/111/222/501',
     profileUrl: 'https://discord.com/users/1',
     hasContact: true,
+    catalogProfileUrl: '/profile#' + await profileKey('1'),
+    project: null,
   });
   assert.equal(data.entries[0].introUrl, null);
   assert.equal(data.entries[0].profileUrl, 'https://discord.com/users/2');
@@ -1014,19 +1019,10 @@ const sqlite = await import('node:sqlite').catch(() => null);
 function memoryDatabase(t) {
   const db = new sqlite.DatabaseSync(':memory:');
   t.after(() => db.close());
-  return { prepare(sql) {
-    const statement = db.prepare(sql);
-    let bindings = [];
-    return {
-      bind(...values) { bindings = values; return this; },
-      async all() { return { results: statement.all(...bindings) }; },
-      async first() { return statement.get(...bindings) || null; },
-      async run() { return { meta: { changes: statement.run(...bindings).changes } }; },
-    };
-  } };
+  return d1Adapter(db);
 }
 
-test('progress updates retain posting order and survive retries and directory refreshes', { skip: !sqlite }, async t => {
+test('legacy progress updates retain posting order and survive directory refreshes', { skip: !sqlite }, async t => {
   fakeDiscord(t);
   let text = TWO_PEOPLE;
   const env = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => text } });
@@ -1035,11 +1031,11 @@ test('progress updates retain posting order and survive retries and directory re
   const path = '/api/me/updates';
   const body = { text: '  First note.\nSecond line. ', requestId: crypto.randomUUID(), memberId: '7', day: '1/1/90' };
   assert.equal((await post(env, path, body)).status, 401);
-  assert.equal((await post(env, path, body, viewer)).status, 403);
-  assert.equal((await post(env, path, { ...body, text: '   ' }, cookies)).status, 400);
-  assert.equal((await post(env, path, { ...body, text: 'x'.repeat(4001) }, cookies)).status, 400);
-  for (const request of [body, body, { text: 'Last note', requestId: crypto.randomUUID() }]) {
-    assert.equal((await post(env, path, request, cookies)).status, 200);
+  assert.equal((await post(env, path, body, viewer)).status, 409);
+  assert.equal((await post(env, path, body, cookies)).status, 409);
+  for (const note of [body.text.trim(), 'Last note']) {
+    await env.DB.prepare('INSERT INTO profile_updates (member_id, request_id, day, body) VALUES (?, ?, ?, ?)')
+      .bind('42', crypto.randomUUID(), '11/1/26', note).run();
   }
   const refreshed = JSON.parse(text);
   refreshed.students.find(s => s.id === '42').intro = 'Refreshed from Discord';
@@ -1071,9 +1067,9 @@ test('web links are identified in existing and new updates without changing prof
 
   const docs = 'https://example.net/docs_(guide)?q=one#ref';
   const body = '🧭 Read (' + docs + '), then www.example.com.\nAgain: www.example.com. Contact hello@example.org.';
-  const response = await post(env, '/api/me/updates', { text: body, requestId: crypto.randomUUID() }, cookies);
-  assert.equal(response.status, 200);
-  const { updates } = await response.json();
+  await env.DB.prepare('INSERT INTO profile_updates (member_id, request_id, day, body) VALUES (?, ?, ?, ?)')
+    .bind(member.id, crypto.randomUUID(), '11/2/26', body).run();
+  const updates = await updatesFor(env.DB, member.id);
   assert.deepEqual(updates.map(update => update.links.map(({ start, end, href }) => [update.body.slice(start, end), href])), [
     [[profileUrl, profileUrl]],
     [[docs, docs], ['www.example.com', 'https://www.example.com'], ['www.example.com', 'https://www.example.com']],

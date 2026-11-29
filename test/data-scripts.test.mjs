@@ -43,6 +43,12 @@ if (args[1] === 'kv') {
 if (args[1] === 'd1') {
   if (process.env.FAIL_D1) { console.error('D1 unavailable error'); process.exit(1); }
   const sql = args[args.indexOf('--command') + 1] || '';
+  if (process.env.PROJECT_TABLE) {
+    fs.appendFileSync('d1-sql.log', sql + '\\n');
+    if (/FROM sqlite_master/.test(sql)) { process.stdout.write(JSON.stringify([{results:[{name:'member_projects'},{name:'profile_updates'}]}])); process.exit(0); }
+    if (/^SELECT COUNT/.test(sql)) { process.stdout.write(JSON.stringify([{results:[{remaining:0}]}])); process.exit(0); }
+    process.stdout.write(JSON.stringify([{results:[]}])); process.exit(0);
+  }
   if (/^SELECT COUNT/.test(sql)) process.stdout.write(JSON.stringify([{ results: [{ count: 0 }] }]));
   // What members have removed from their entries, when a test supplies it.
   if (/FROM additions WHERE hide/.test(sql) && process.env.REMOVALS) process.stdout.write(process.env.REMOVALS);
@@ -143,5 +149,21 @@ test('pull, push and the removals command delete what a member removed, from eve
     const blind = box.run(DATA, ['push'], { FAIL_D1: '1' });
     assert.notEqual(blind.status, 0);
     assert.match(blind.stderr, /Could not read what members have removed/);
+  } finally { box.cleanup(); }
+});
+
+
+test('full erasure deletes and verifies project metadata and both update types', () => {
+  const box = sandbox();
+  try {
+    box.state({ directory: JSON.stringify(DIRECTORY) });
+    const result = box.run(FORGET, ['1'], { PROJECT_TABLE: '1' });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    const queries = readFileSync(join(box.root, 'd1-sql.log'), 'utf8');
+    assert.match(queries, /INSERT OR IGNORE INTO catalog_omissions/);
+    assert.match(queries, /DELETE FROM member_projects WHERE member_id = '1'/);
+    assert.match(queries, /SELECT COUNT\(\*\) AS remaining FROM member_projects/);
+    assert.match(queries, /DELETE FROM profile_updates WHERE member_id = '1'/);
+    assert.match(result.stdout, /SQS projects.*removed from D1/);
   } finally { box.cleanup(); }
 });
