@@ -1,3 +1,4 @@
+import { find as findLinks } from 'linkifyjs';
 import { introductionFields } from './introduction-fields.js';
 
 // Selected Discord messages and member posts live outside the bulk directory import.
@@ -65,7 +66,13 @@ export async function updateDates(db, memberIds) {
 
 export async function updatesFor(db, memberId) {
   if (!db) return [];
-  return (await db.prepare('SELECT day, body FROM profile_updates WHERE member_id = ? ORDER BY seq').bind(memberId).all()).results;
+  const { results } = await db.prepare('SELECT day, body FROM profile_updates WHERE member_id = ? ORDER BY seq').bind(memberId).all();
+  return results.map(update => {
+    const links = findLinks(update.body, 'url', { defaultProtocol: 'https' })
+      .filter(link => /^https?:\/\//i.test(link.href))
+      .map(({ start, end, href }) => ({ start, end, href }));
+    return links.length ? { ...update, links } : update;
+  });
 }
 
 const pacificDate = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'numeric', day: 'numeric', year: '2-digit' });

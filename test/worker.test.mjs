@@ -1056,6 +1056,38 @@ test('progress updates retain posting order and survive retries and directory re
   assert.deepEqual(detail.updates.map(u => u.body), ['First note.\nSecond line.', 'Last note']);
 });
 
+test('web links are identified in existing and new updates without changing profile links', { skip: !sqlite }, async t => {
+  fakeDiscord(t);
+  const directory = JSON.parse(TWO_PEOPLE);
+  const member = directory.students[0];
+  const profileUrl = 'https://example.org/about';
+  member.intro = 'My portfolio: ' + profileUrl;
+  member.links = [{ label: 'Portfolio', url: profileUrl }];
+  const env = makeEnv({ DB: memoryDatabase(t), DIRECTORY: { get: async () => JSON.stringify(directory) } });
+  const { cookies } = await signIn(env, 'member');
+  await get(env, '/api/directory', cookies);
+  await env.DB.prepare('INSERT INTO profile_updates (member_id, request_id, day, body) VALUES (?, ?, ?, ?)')
+    .bind(member.id, crypto.randomUUID(), '7/1/26', 'Portfolio: ' + profileUrl).run();
+
+  const docs = 'https://example.net/docs_(guide)?q=one#ref';
+  const body = '🧭 Read (' + docs + '), then www.example.com.\nAgain: www.example.com. Contact hello@example.org.';
+  const response = await post(env, '/api/me/updates', { text: body, requestId: crypto.randomUUID() }, cookies);
+  assert.equal(response.status, 200);
+  const { updates } = await response.json();
+  assert.deepEqual(updates.map(update => update.links.map(({ start, end, href }) => [update.body.slice(start, end), href])), [
+    [[profileUrl, profileUrl]],
+    [[docs, docs], ['www.example.com', 'https://www.example.com'], ['www.example.com', 'https://www.example.com']],
+  ]);
+  assert.equal(updates[1].body, body);
+
+  const listing = await (await get(env, '/api/directory', cookies)).json();
+  const entry = listing.entries.find(person => person.you);
+  assert.deepEqual(entry.links, member.links);
+  const detail = await (await get(env, '/api/entry?key=' + entry.key + '&v=' + listing.version, cookies)).json();
+  assert.equal(detail.intro, member.intro);
+  assert.deepEqual(detail.updates, updates);
+});
+
 test('a selected introduction is published once, grouped by author and restricted to the configured account and channel', { skip: !sqlite }, async t => {
   const operator = '10000000000000001', author = '10000000000000002', channel = '10000000000000003';
   const { publicKey, privateKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);

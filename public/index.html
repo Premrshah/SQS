@@ -394,6 +394,18 @@
     return a;
   }
 
+  function updateText(update) {
+    if (!update.links || !update.links.length) return update.body;
+    var text = document.createDocumentFragment();
+    var cursor = 0;
+    update.links.forEach(function (link) {
+      text.append(update.body.slice(cursor, link.start), outsideLink(update.body.slice(link.start, link.end), link.href));
+      cursor = link.end;
+    });
+    text.append(update.body.slice(cursor));
+    return text;
+  }
+
   function entry(person, terms) {
     var li = el('li', 'entry row');
 
@@ -764,7 +776,7 @@
         ? withMarks(full ? detail.intro : person.excerpt, full ? person.marks : person.excerptMarks)
         : highlight(full ? detail.intro : person.excerpt, terms));
       if (full) (detail.updates || []).forEach(function (u, i) {
-        intro.append('\n\n', el('em', '', 'update #' + (i + 1) + ' (' + u.day + ')'), ' - ', u.body);
+        intro.append('\n\n', el('em', '', 'update #' + (i + 1) + ' (' + u.day + ')'), ' - ', updateText(u));
       });
       if (person.more || dates.length) {
         // The highlighter on "Read more" means what was searched for is in the part not shown yet.
