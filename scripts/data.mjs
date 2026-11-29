@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { acquireMaintenanceLock } from './maintenance-lock.mjs';
+import { cutProblems } from './cuts.mjs';
 
 const FILE = 'private/directory.json';
 const [command, ...flags] = process.argv.slice(2);
@@ -80,6 +81,7 @@ function problemsIn(directory) {
     if (ids != null && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string' && /^\d+$/.test(id)))) {
       problems.push(`${who}: "messageIds" must be a list of Discord message ids, as strings`);
     }
+    problems.push(...cutProblems(student, who, Boolean(directory.demo)));
   });
   return problems;
 }

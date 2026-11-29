@@ -93,6 +93,7 @@
   .entry h2 { margin: 0; font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.025em; overflow-wrap: anywhere; }
   .facts { display: flex; flex-direction: column; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--quiet); overflow-wrap: anywhere; }
   .facts .handle { color: var(--ink); }
+  .facts .hide { margin-left: 4px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; color: var(--ink); }
   .tags { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; font-size: 14px; line-height: 1.45; }
 
   .intro { max-width: 66ch; margin: 2px 0 0; font-size: 17px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -390,12 +391,62 @@
       handle.append(highlight('@' + person.discord, terms));
       facts.append(handle);
     }
-    if (person.age) facts.append(el('span', '', 'Age ' + person.age));
-    if (person.location) {
-      var place = el('span');
-      place.append(highlight(person.location, terms));
-      facts.append(place);
+    // On your own entry, age and location can be hidden from everyone (and shown again). Hiding
+    // takes it from under the name and takes the words that state it out of the introduction.
+    var canHide = (person.you && view.canEdit && person.canHide) || [];
+    var hiding = person.hide || [];
+    function hideControl(kind) {
+      var isHidden = hiding.indexOf(kind) !== -1;
+      var button = el('button', 'hide', isHidden ? 'Show' : 'Hide');
+      button.type = 'button';
+      button.setAttribute('aria-label', (isHidden ? 'Show my ' : 'Hide my ') + kind);
+      button.title = isHidden
+        ? 'Show your ' + kind + ' on your entry again'
+        : 'Remove your ' + kind + ' from under your name and from your introduction, for everyone';
+      button.addEventListener('click', function () {
+        var added = person.added || { links: [], contact: [] };
+        var next = hiding.filter(function (other) { return other !== kind; });
+        if (!isHidden) next.push(kind);
+        facts.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
+        send('/api/me', {
+          links: added.links.map(function (link) { return link.url; }), contact: added.contact, hide: next, revision: person.editRevision,
+        }).then(function (response) {
+          if (response.status === 401) { location.reload(); return; }
+          if (response.ok) {
+            // The full intro fetched earlier was the old wording; it is fetched again when asked for.
+            details.delete(detailKey(person));
+            open.delete(detailKey(person));
+            editNotice = '';
+            load(true);
+            return;
+          }
+          return response.json().catch(function () { return {}; }).then(function (reply) {
+            editNotice = response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
+              : reply.message || 'That could not be saved. Try again.';
+            editing = true;   // the notice is shown with the rest of what can be changed
+            load(true);
+          });
+        }).catch(function () {
+          editNotice = 'That could not be saved. Check your connection and try again.';
+          editing = true;
+          load(true);
+        });
+      });
+      return button;
     }
+    // One line each for age and location: the fact itself, or on your own entry a note that it is hidden.
+    function fact(kind, shown, label) {
+      var mayHide = canHide.indexOf(kind) !== -1;
+      var isHidden = hiding.indexOf(kind) !== -1;
+      if (!shown && !mayHide) return;
+      var line = el('span');
+      if (shown) line.append(shown);
+      else line.append(isHidden ? label + ' hidden' : label);
+      if (mayHide) line.append(' ', hideControl(kind));
+      facts.append(line);
+    }
+    fact('age', person.age ? 'Age ' + person.age : null, 'Age');
+    fact('location', person.location ? highlight(person.location, terms) : null, 'Location');
     if (facts.childNodes.length) side.append(facts);
 
     if (person.subjects.length) {
@@ -440,6 +491,7 @@
       function save(next) {
         mine.querySelectorAll('button, input, select').forEach(function (control) { control.disabled = true; });
         next.revision = person.editRevision;
+        next.hide = person.hide || [];
         send('/api/me', next).then(function (response) {
           if (response.status === 401) { location.reload(); return null; }
           return response.json().catch(function () { return {}; }).then(function (reply) {
@@ -455,6 +507,7 @@
             }
             editNotice = '';
             person.added = reply.added;
+            person.hide = reply.hide || person.hide;
             person.editRevision = reply.editRevision;
             person.links = reply.links;
             person.linkRoom = reply.linkRoom;

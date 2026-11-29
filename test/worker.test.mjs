@@ -104,9 +104,10 @@ function post(env, path, body, cookies = '', headers = { 'X-Catalog-Page': '1', 
 function fakeDb() {
   const rows = new Map();
   const revoked = new Map();
-  return {
+  const db = {
     rows,
     revoked,
+    unreadable: false,
     prepare(sql) {
       let values = [];
       const statement = {
@@ -115,14 +116,14 @@ function fakeDb() {
           let changes = 0;
           if (sql.startsWith('INSERT INTO additions')) {
             if (!rows.has(values[0])) {
-              rows.set(values[0], { member_id: values[0], links: values[1], contact: values[2], revision: 1 });
+              rows.set(values[0], { member_id: values[0], links: values[1], contact: values[2], hide: values[3], revision: 1 });
               changes = 1;
             }
           } else if (sql.startsWith('UPDATE additions')) {
-            const [links, contact, memberId, expected] = values;
+            const [links, contact, hide, memberId, expected] = values;
             const row = rows.get(memberId);
             if (row && (Number(row.revision) || 1) === expected) {
-              rows.set(memberId, { member_id: memberId, links, contact, revision: expected + 1 });
+              rows.set(memberId, { member_id: memberId, links, contact, hide, revision: expected + 1 });
               changes = 1;
             }
           } else if (sql.startsWith('DELETE FROM additions')) {
@@ -139,10 +140,20 @@ function fakeDb() {
           }
           return { success: true, meta: { changes } };
         },
+        // The stored hide choice of one member, as saveMine reads it when a save does not state one.
+        async first() {
+          const row = rows.get(values[0]);
+          return row ? { hide: row.hide || '[]' } : null;
+        },
         async all() {
           if (sql.includes('FROM catalog_messages') || sql.includes('FROM profile_updates')) return { results: [] };
           if (sql.startsWith('PRAGMA table_info')) {
-            return { results: ['member_id', 'links', 'contact', 'revision'].map((name) => ({ name })) };
+            return { results: ['member_id', 'links', 'contact', 'revision', 'hide'].map((name) => ({ name })) };
+          }
+          // Everyone who hides something. `db.unreadable = true` imitates the database being down.
+          if (sql.includes("WHERE hide != '[]'")) {
+            if (db.unreadable) throw new Error('D1 is unavailable');
+            return { results: [...rows.values()].filter((row) => row.hide && row.hide !== '[]').map((row) => ({ member_id: row.member_id, hide: row.hide })) };
           }
           if (sql.includes('FROM revoked_sessions')) {
             return { results: revoked.has(values[0]) && revoked.get(values[0]) > values[1] ? [{ session_id: values[0] }] : [] };
@@ -153,6 +164,7 @@ function fakeDb() {
       return statement;
     },
   };
+  return db;
 }
 
 function cookiesFrom(response) {
@@ -939,6 +951,87 @@ test('an introduction with more than six links keeps profiles and sites before s
   assert.deepEqual(shown.map((link) => link.url), many.slice(0, 6).map((link) => link.url));
 });
 
+test('a member can hide their age and location: under the name, in the intro and from search', async (t) => {
+  fakeDiscord(t);
+  const rest = 'A second paragraph that only arrives on request, with plenty more text in it besides so that it is worth keeping behind the Read more button for this test.';
+  const opening = 'Hey, I am Maya, 17, from Toronto. I build small tools for my school and write about what I learn along the way, mostly for fun, and I would like to meet people who do the same.';
+  const students = [
+    { id: '42', name: 'Maya', discord: 'maya', age: 17, location: 'Toronto, Canada', posted: '2026-11-03', intro: opening + '\n\n' + rest,
+      cuts: { age: [[', 17', '']], location: [[', from Toronto', '']], both: [[', 17, from Toronto', '']] } },
+    { id: '7', name: 'Kenji', discord: 'kenji', age: 16, location: 'Osaka', posted: '2026-11-02', intro: 'I am Kenji, 16, in Osaka.',
+      cuts: { age: [[', 16', '']], location: [[', in Osaka', '']] } },
+    { id: '8', name: 'Lukas', discord: 'lukas', posted: '2026-11-01', intro: 'I am Lukas and I like maps.' },
+  ];
+  const env = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students }) } });
+  const maya = await signIn(env, 'member');     // Discord id 42
+  const other = await signIn(env, 'norole');    // Discord id 44, no entry
+  const list = async (cookies, query = '') => (await get(env, '/api/directory' + query, cookies)).json();
+  const entryOf = async (cookies, name, query = '?sort=new') => (await list(cookies, query)).entries.find((person) => person.name === name);
+  const fullIntro = async (cookies, name) => {
+    const data = await list(cookies, '?sort=new');
+    const person = data.entries.find((entry) => entry.name === name);
+    return (await (await get(env, `/api/entry?key=${person.key}&v=${data.version}`, cookies)).json()).intro;
+  };
+
+  // Nothing hidden to begin with. Only your own entry says what can be hidden.
+  let mine = await entryOf(maya.cookies, 'Maya');
+  assert.deepEqual([mine.age, mine.location, mine.hide, mine.canHide], [17, 'Toronto, Canada', [], ['age', 'location']]);
+  assert.equal((await entryOf(maya.cookies, 'Kenji')).canHide, undefined);
+  assert.equal((await entryOf(other.cookies, 'Maya')).hide, undefined);
+
+  // Hiding the age takes it from under the name and takes the words out of the intro, for everyone.
+  const saved = await post(env, '/api/me', { links: [], contact: [], hide: ['age', 'name', 'discord'], revision: 0 }, maya.cookies);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).hide, ['age']);
+  for (const cookies of [maya.cookies, other.cookies]) {
+    const seen = await entryOf(cookies, 'Maya');
+    assert.deepEqual([seen.age, seen.location], [null, 'Toronto, Canada']);
+    assert.equal(seen.excerpt, 'Hey, I am Maya, from Toronto. I build small tools for my school and write about what I learn along the way, mostly for fun, and I would like to meet people who do the same.');
+    assert.doesNotMatch(await fullIntro(cookies, 'Maya'), /17/);
+  }
+  mine = await entryOf(maya.cookies, 'Maya');
+  assert.deepEqual([mine.hide, mine.canHide, mine.editRevision], [['age'], ['age', 'location'], 1]);
+  // Nobody else's entry is touched.
+  assert.deepEqual([(await entryOf(other.cookies, 'Kenji')).age, (await entryOf(other.cookies, 'Kenji')).excerpt], [16, 'I am Kenji, 16, in Osaka.']);
+  // The location is still found by search; the hidden age is not.
+  assert.equal((await list(other.cookies, '?q=toronto')).matched, 1);
+  assert.equal((await list(other.cookies, '?q=17')).matched, 0);
+
+  // Hiding both uses the wording labelled for that case.
+  assert.equal((await post(env, '/api/me', { links: [], contact: [], hide: ['location', 'age'], revision: 1 }, maya.cookies)).status, 200);
+  const both = await entryOf(other.cookies, 'Maya');
+  assert.deepEqual([both.age, both.location], [null, null]);
+  assert.match(both.excerpt, /^Hey, I am Maya\. I build small tools/);
+  assert.match(await fullIntro(other.cookies, 'Maya'), /^Hey, I am Maya\. I build small tools[^]*Read more button for this test\.$/);
+  assert.equal((await list(other.cookies, '?q=toronto')).matched, 0);
+  assert.equal((await list(other.cookies, '?q=maya')).matched, 1);
+
+  // A save from a page that knows nothing about hiding (no "hide" in it) leaves the choice alone.
+  assert.equal((await post(env, '/api/me', { links: ['a.example'], contact: [], revision: 2 }, maya.cookies)).status, 200);
+  assert.equal(env.DB.rows.get('42').hide, '["age","location"]');
+  assert.equal((await entryOf(other.cookies, 'Maya')).age, null);
+
+  // If what members hide cannot be read, every age and location is left out rather than risk showing one.
+  env.DB.unreadable = true;
+  const kenji = await entryOf(other.cookies, 'Kenji');
+  assert.deepEqual([kenji.age, kenji.location, kenji.excerpt], [null, null, 'I am Kenji.']);
+  assert.equal(await fullIntro(other.cookies, 'Kenji'), 'I am Kenji.');
+  assert.equal((await list(other.cookies, '?q=osaka')).matched, 0);
+  env.DB.unreadable = false;
+  assert.equal((await entryOf(other.cookies, 'Kenji')).age, 16);
+
+  // Showing everything again, with nothing added either, leaves no row behind.
+  assert.equal((await post(env, '/api/me', { links: [], contact: [], hide: [], revision: 3 }, maya.cookies)).status, 200);
+  assert.equal(env.DB.rows.size, 0);
+  const back = await entryOf(other.cookies, 'Maya');
+  assert.deepEqual([back.age, back.location, back.excerpt], [17, 'Toronto, Canada', opening]);
+
+  // An entry with no age or location has nothing to hide.
+  const plain = withDb({ DIRECTORY: { get: async () => JSON.stringify({ students: [{ id: '42', name: 'Maya', intro: 'Hello there.' }] }) } });
+  const session = await signIn(plain, 'member');
+  assert.deepEqual((await (await get(plain, '/api/directory', session.cookies)).json()).entries[0].canHide, []);
+});
+
 test('saving is refused for anyone who is not a signed-in member using the page', async (t) => {
   fakeDiscord(t);
   const env = withDb({ DETAIL_LIMITER: { limit: async ({ key }) => ({ success: !(key === 'edit:42' && ++env.edits > 2) }) } });
@@ -1093,6 +1186,11 @@ test('a selected introduction is published once, grouped by author and restricte
   assert.equal(list.total, 1);
   assert.equal(list.entries[0].excerpt, msg.content + '\n\n' + second.content);
   assert.equal(list.entries[0].introUrl, 'https://discord.com/channels/' + GUILD + '/' + channel + '/' + target);
+  await env.DB.prepare("INSERT INTO additions(member_id, links, contact, hide) VALUES (?, '[]', '[]', ?)").bind(author, '["location"]').run();
+  const hidden = await (await get(env, '/api/directory?q=sculpt', viewer)).json();
+  assert.equal(hidden.matched, 0);
+  const detail = await (await get(env, '/api/entry?key=' + list.entries[0].key + '&v=' + list.version, viewer)).json();
+  assert.equal(detail.intro, '');
   await env.DB.prepare('INSERT INTO catalog_omissions(member_id) VALUES (?)').bind(author).run();
   await env.DB.prepare('DELETE FROM catalog_messages WHERE member_id = ?').bind(author).run();
   await sendAction(action);

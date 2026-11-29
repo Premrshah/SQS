@@ -2,7 +2,8 @@
 // a page of summaries for the list, and one person's full intro and contact details on request.
 // Dates, the opt-out list, sync bookkeeping and other people's rankings never go out. A Discord id
 // goes out in one place only: the address of that person's Discord profile, for adding them there.
-// It also checks and merges the links and contact details members add to their own entries.
+// It also checks and merges the links and contact details members add to their own entries, and
+// leaves out the age or location of anyone who has chosen to hide it.
 
 export const PAGE_SIZE = 20;
 export const TOP_PEERS = 5;   // how many people the "Top 5 peers" picture names
@@ -50,6 +51,87 @@ export function excerptOf(text) {
   if (text.length - out.length < WORTH_HIDING) return null;
   return { text: out, ellipsis };
 }
+
+// ---------- age and location a member has chosen to hide ----------
+
+// What a member can hide on their own entry.
+export const HIDEABLE = ['age', 'location'];
+const EVERYTHING_HIDDEN = new Set(HIDEABLE);
+const NOTHING_HIDDEN = new Set();
+
+// A member's choice as it is stored and sent: the kinds from HIDEABLE, in that order, each once.
+// Returns null when nothing usable was given, so "not said" can be told apart from "hide nothing".
+export function cleanHide(input) {
+  if (!Array.isArray(input)) return null;
+  return HIDEABLE.filter((kind) => input.includes(kind));
+}
+
+// choices: Map of Discord id -> kinds that member hides. null means the choices could not be read,
+// and then everything hideable is hidden for everyone: showing an age someone turned off would be
+// worse than leaving a few out for a moment.
+function hiddenFor(choices, student) {
+  if (choices === null) return EVERYTHING_HIDDEN;
+  const kinds = choices && choices.get(student.id);
+  return kinds && kinds.length ? new Set(kinds) : NOTHING_HIDDEN;
+}
+
+// The parts of an intro that state the age or the location are labelled when the intro is filed:
+// student.cuts = { age: [[words, replacement], ...], location: [...], both: [...] }. Each pair is
+// an exact piece of the intro and what to put in its place (usually nothing). "both" is for when
+// taking the two out separately would not read right together.
+const cutsOf = (student, kind) =>
+  ((student.cuts && Array.isArray(student.cuts[kind]) && student.cuts[kind]) || [])
+    .filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && pair[0]);
+
+// Takes one labelled piece out of a text, putting `instead` in its place. When nothing goes in
+// its place, the join is tidied so no doubled space or emptied line is left behind. Nothing else
+// in the text is touched.
+function takeOut(text, words, instead) {
+  const at = text.indexOf(words);
+  if (at === -1) return text;
+  let before = text.slice(0, at);
+  let after = text.slice(at + words.length);
+  if (instead === '') {
+    if (before === '' || before.endsWith('\n')) {
+      // The words opened a line: the rest of it moves up, and a line left empty goes altogether.
+      after = after.replace(/^[ \t]+/, '');
+      if (after === '' || after.startsWith('\n')) {
+        after = after.replace(/^\n/, '');
+        if (before === '' || before.endsWith('\n\n')) after = after.replace(/^\n+/, '');
+      }
+    } else if (/^[ \t]*(\n|$)/.test(after)) {
+      // The words closed a line: no space is left hanging at its end.
+      before = before.replace(/[ \t]+$/, '');
+      after = after.replace(/^[ \t]+/, '');
+    } else if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) {
+      after = after.replace(/^[ \t]+/, '');
+    }
+  }
+  return before + instead + after;
+}
+
+// The intro as other members may read it. With both hidden, the wording labelled for that case
+// goes in first; the separate pieces then apply wherever their words are still there.
+function introOf(student, hides) {
+  let text = String(student.intro || '');
+  if (hides.size) {
+    const kinds = [...(hides.has('age') && hides.has('location') ? ['both'] : []), ...HIDEABLE.filter((kind) => hides.has(kind))];
+    for (const kind of kinds) {
+      for (const [words, instead] of cutsOf(student, kind)) text = takeOut(text, words, typeof instead === 'string' ? instead : '');
+    }
+  }
+  // Selected Discord messages have not been marked for redaction. Withhold those
+  // portions while a privacy choice applies, including when choices cannot be read.
+  if (!hides.size && student.selectedIntro) text = [text, student.selectedIntro].filter(Boolean).join('\n\n');
+  return text.trim();
+}
+// The same, for tools that label intros: what the intro reads like with the given kinds hidden.
+export const introWithout = (student, kinds) => introOf(student, new Set(kinds));
+const ageOf = (student, hides) => (Number.isInteger(student.age) && !hides.has('age') ? student.age : null);
+const locationOf = (student, hides) => (student.location && !hides.has('location') ? String(student.location) : null);
+// Which of the two this entry has at all, under the name or in the words of the intro.
+const hideableOn = (student) => HIDEABLE.filter((kind) => student.selectedIntro ||
+  (kind === 'age' ? Number.isInteger(student.age) : Boolean(student.location)) || cutsOf(student, kind).length > 0);
 
 // The people who may be shown, newest first, and which of them (if any) is the viewer.
 function prepare(doc, viewer) {
@@ -193,7 +275,8 @@ const linksOf = (student) => {
 
 // One page of the list: who matches the search, in the order asked for, as summaries.
 // query: { q, subject, sort: 'you' | 'new' | 'az', page }
-export function listView(doc, viewer, query = {}) {
+// choices: who hides their age or location (see hiddenFor).
+export function listView(doc, viewer, query = {}, choices = new Map()) {
   const { kept, mine, channelUrl } = prepare(doc, viewer);
 
   // The viewer's own ranking, best first, as positions. It is only ever used for (and so only
@@ -218,8 +301,10 @@ export function listView(doc, viewer, query = {}) {
     if (subject && !(student.subjects || []).includes(subject)) return;
     if (terms.length) {
       // Contact details are deliberately left out: searching must not reveal who has which address.
-      const everything = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
-        fullIntro(student), linksOf(student).map((link) => link.label).join(' '), badgeOf(student)].join(' '));
+      // An age or location someone hides is not searched either.
+      const hides = hiddenFor(choices, student);
+      const everything = fold([student.name, student.discord, locationOf(student, hides), (student.subjects || []).join(' '),
+        introOf(student, hides), linksOf(student).map((link) => link.label).join(' '), badgeOf(student)].join(' '));
       if (!terms.every((term) => everything.includes(term))) return;
     }
     found.push(index);
@@ -265,32 +350,29 @@ export function listView(doc, viewer, query = {}) {
         entries: slice.map((index) => {
           const extra = additions.get(kept[index].id);
           return summary(kept[index], index, channelUrl, terms, index === mine,
-            addedBy(extra, linksOf(kept[index])), Number.isInteger(extra && extra.revision) ? extra.revision : 0);
+            addedBy(extra, linksOf(kept[index])), Number.isInteger(extra && extra.revision) ? extra.revision : 0,
+            hiddenFor(choices, kept[index]));
         }),
       };
     },
   };
 }
 
-function fullIntro(student) {
-  return [student.intro, student.selectedIntro].filter(Boolean).join('\n\n').trim();
-}
-
-function summary(student, index, channelUrl, terms, isViewer, added, editRevision) {
-  const intro = fullIntro(student);
+function summary(student, index, channelUrl, terms, isViewer, added, editRevision, hides = NOTHING_HIDDEN) {
+  const intro = introOf(student, hides);
   const cut = excerptOf(intro);
   const shown = cut ? cut.text : intro;
   const links = mergeLinks(linksOf(student), added.links);
   const firstMessage = String((student.messageIds || [])[0] || '');
   const badge = badgeOf(student);
-  const visible = fold([student.name, student.discord, student.location, (student.subjects || []).join(' '),
+  const visible = fold([student.name, student.discord, locationOf(student, hides), (student.subjects || []).join(' '),
     shown, links.map((link) => link.label).join(' '), badge].join(' '));
   return {
     key: index,
     name: String(student.name || ''),
     discord: student.discord ? String(student.discord) : null,
-    age: Number.isInteger(student.age) ? student.age : null,
-    location: student.location ? String(student.location) : null,
+    age: ageOf(student, hides),
+    location: locationOf(student, hides),
     subjects: (student.subjects || []).map(String),
     excerpt: shown + (cut && cut.ellipsis ? '…' : ''),
     more: Boolean(cut),
@@ -302,21 +384,24 @@ function summary(student, index, channelUrl, terms, isViewer, added, editRevisio
     profileUrl: hasDiscordId(student) && !isViewer ? `https://discord.com/users/${student.id}` : null,
     hasContact: contactOf(student).length + added.contact.length > 0,
     ...(badge ? { badge } : {}),
-    // Only on the viewer's own entry: what they added themselves, so they can change it, and how
-    // many more links there is room for.
-    ...(isViewer ? { you: true, added, editRevision, linkRoom: Math.max(0, MAX_LINKS - links.length) } : {}),
+    // Only on the viewer's own entry: what they added themselves, so they can change it, how many
+    // more links there is room for, and what they hide (out of what the entry has to hide).
+    ...(isViewer ? {
+      you: true, added, editRevision, linkRoom: Math.max(0, MAX_LINKS - links.length),
+      hide: HIDEABLE.filter((kind) => hides.has(kind)), canHide: hideableOn(student),
+    } : {}),
   };
 }
 
 // One person's full intro and contact details, fetched only when a reader asks for them.
-export function detailView(doc, viewer, key) {
+export function detailView(doc, viewer, key, choices = new Map()) {
   const { kept } = prepare(doc, viewer);
   const student = Number.isInteger(key) ? kept[key] : null;
   if (!student) return null;
   return {
     memberId: student.id,   // for the server only
     build(extra) {
-      return { intro: fullIntro(student), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
+      return { intro: introOf(student, hiddenFor(choices, student)), contact: mergeContact(contactOf(student), addedBy(extra).contact) };
     },
   };
 }
@@ -329,6 +414,7 @@ export function ownSummary(doc, viewer, extra, editRevision = 0) {
   const links = mergeLinks(linksOf(kept[mine]), added.links);
   return {
     added,
+    hide: cleanHide(extra && extra.hide) || [],
     editRevision,
     links,
     linkRoom: Math.max(0, MAX_LINKS - links.length),
