@@ -125,7 +125,7 @@
         <li>I can see everything in the catalog.</li>
       </ul>
       <p>The site is not public and tells search engines to stay out. Its code is public on GitHub, but that holds made-up demo entries only, never members’ data.</p>
-      <p>The list is sent a page at a time, and full introductions and contact details one person at a time, with a cap on how fast one account can ask for them. That makes copying the whole catalog slow and noticeable. It does not make it impossible: a member who is allowed to read your entry can still copy it.</p>
+      <p>The list is sent a page at a time, and full introductions and contact details one person at a time, with approximate limits on how fast one account can ask for them. Cloudflare applies those limits separately at each location handling traffic, so they are not one exact worldwide cap. They make copying the whole catalog slower and can leave a log when the limit is reached. They do not make copying impossible: a member who is allowed to read your entry can still copy it.</p>
     </div>
   </section>
 
@@ -133,8 +133,8 @@
     <div class="side"><h2>Signing in</h2></div>
     <div class="main">
       <p>Sign-in goes through Discord. I ask Discord for one permission, to read your membership of the servers you are in, and use it once, for this one server. From Discord’s answer I use your user ID, your username, whether you have finished joining, and your roles. The answer also carries other member details, such as your nickname and avatar; I do not use or keep them. The access Discord grants is thrown away as soon as that check is done.</p>
-      <p>What is kept is a cookie in your own browser. It holds your Discord ID and username, which server and role were checked, and when it runs out, and it is signed so it cannot be altered. It lasts 24 hours. After that you sign in again and the check is repeated, so leaving the server or losing the role ends your access within a day.</p>
-      <p>The site keeps no record of who signed in, what you searched for or whose entries you opened. There is one exception: if an account asks for data faster than the cap allows, its Discord ID is written to a log line, which Cloudflare keeps for up to 7 days.</p>
+      <p>What is kept is a cookie in your own browser. It holds your Discord ID and username, a random session ID, which server and role were checked, and when it runs out, and it is signed so it cannot be altered. It lasts 24 hours. After that you sign in again and the check is repeated, so leaving the server or losing the role ends your access within a day. When you sign out, the random session ID and its expiry are kept in Cloudflare’s database, so a copy of that cookie cannot keep working. The record is no longer checked after the cookie’s expiry and expired records are removed during later sign-outs. It is not stored with your Discord ID.</p>
+      <p>The site keeps no record of who signed in, what you searched for or whose entries you opened. There is one exception: if an account asks for data faster than an approximate limit allows, its Discord ID is written to a log line, which Cloudflare keeps for up to 7 days.</p>
       <p>Your browser also remembers whether you chose light or dark. There are no analytics, adverts or trackers. Cloudflare, which hosts the site, handles your IP address and browser details in order to deliver the pages, as any web host does; I do not store them.</p>
     </div>
   </section>
@@ -156,7 +156,7 @@
     <div class="main">
       <ul>
         <li><strong>Cloudflare</strong> holds the live catalog. Each time the catalog changes, the previous version is kept there as a backup. Backups do not expire.</li>
-        <li><strong>Cloudflare</strong> also holds the links and contact details members add themselves, in a separate database. That database is not part of the backups above, but Cloudflare keeps its own recoverable history of it for up to 30 days.</li>
+        <li><strong>Cloudflare</strong> also holds the links and contact details members add themselves, and random session IDs that have been signed out, in a separate database. The session IDs are not stored with Discord IDs, stop being checked when their cookies expire, and are cleaned up during later sign-outs. That database is not part of the backups above, but Cloudflare keeps its own recoverable history of it for up to 30 days.</li>
         <li><strong>My computer</strong> holds a working copy while I update the catalog, the per-pair numbers from Jev, and the assistant’s own record of the work it did, which includes the introductions it read.</li>
       </ul>
       <p>Four other companies handle some of this, each under its own terms: <a href="https://discord.com/privacy" target="_blank" rel="noopener noreferrer">Discord</a> (sign-in, and your original messages), <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare</a> (hosting and storage), <a href="https://typesafe.ai/legal/privacy-policy" target="_blank" rel="noopener noreferrer">TypeSafe AI</a> (matching) and <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic</a> (the assistant that files introductions).</p>
@@ -176,7 +176,7 @@
       </ul>
       <p>One thing is kept: your Discord ID, on a do-not-list list stored with the catalog and its backups, so that the next update does not add you back.</p>
       <h3>How long it takes</h3>
-      <p>I do this by hand, so it happens when I read your email, not automatically. Once I run it, all the removals above happen in one step. The site stops showing you within about a minute, which is how long Cloudflare’s copies take to refresh. A member who already has the page open keeps what is on their screen until they reload.</p>
+      <p>I do this by hand, so it happens when I read your email, not automatically. The removal command checks each store and reports an error instead of claiming completion if any part cannot be verified. After a successful run, the site stops showing you within about a minute, which is how long Cloudflare’s copies take to refresh. A member who already has the page open keeps what is on their screen until they reload.</p>
       <h3>What deletion does not reach</h3>
       <ul>
         <li>your own messages in Discord. Delete those there if you want them gone;</li>

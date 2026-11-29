@@ -37,8 +37,9 @@ Sign-in asks Discord for a single permission (`guilds.members.read`), uses it on
 the server in `DISCORD_GUILD_ID` (and the role in `DISCORD_ROLE_ID`, when set), then discards the Discord
 token. The visitor gets a signed cookie that lasts 24 hours, after which the check runs again, so someone
 who leaves or loses the role keeps access for at most a day. The cookie also carries their Discord id,
-which is how the server knows which entry is theirs. The id decides whose
-entry is whose even after a rename: a handle only identifies entries that were filed without an id.
+which is how the server knows which entry is theirs, plus a random session id so signing out can revoke
+that exact cookie. A stable Discord id decides whose entry is whose even after a rename; entries filed
+without one stay read-only until they are linked to it.
 
 ## Against scraping
 
@@ -49,9 +50,10 @@ entry is whose even after a rename: a handle only identifies entries that were f
   from another site, or fetching it with a plain script gets a 403.
 - The list arrives 20 summaries at a time, searched and ordered on the server. A full intro and any
   contact details are fetched one person at a time, when a reader asks for them.
-- Each member can make 90 list requests and 30 detail requests a minute. Going over either returns a
-  429 and logs the Discord account, which is the only thing ever logged about a visitor. Cloudflare's
-  own per-request logs are switched off.
+- Cloudflare applies approximate allowances of 90 list requests and 30 detail or edit requests a
+  minute, separately at each location handling traffic. Going over either returns a 429 and logs the
+  Discord account, which is the only visitor activity the Worker logs. Cloudflare's own per-request
+  logs are switched off.
 - What someone searches for, and whose entry they open, travels in a request header, never in an address.
 - What is sent is trimmed to what the page shows: no dates, opt-out list or sync bookkeeping, nobody
   who opted out, and nobody else's ranking. A Discord id goes out only as the address of that
@@ -74,8 +76,10 @@ npm run data:forget -- <Discord id>
 ```
 
 It removes the person from the live record and from everyone's ranking, rewrites every backup in KV
-without them, deletes what they added themselves from D1, cleans the local working copy and saved Jev
-scores, and leaves their id on a do-not-list list so a later update cannot add them back. It cannot
+without them, deletes what they added themselves from D1, cleans the local working copy, Wrangler's
+local emulator snapshots and saved Jev scores, and leaves their id on a do-not-list list so a later
+update cannot add them back. The command exits unsuccessfully and identifies the store if any removal
+cannot be verified. It cannot
 reach their Discord messages, anything TypeSafe AI kept from scoring requests, or D1's own recoverable
 history (7 days on the free plan, 30 on paid).
 

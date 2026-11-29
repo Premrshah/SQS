@@ -7,6 +7,7 @@
 // Add "-- --local" to use the local store that `npm run dev` reads instead of production.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { acquireMaintenanceLock } from './maintenance-lock.mjs';
 
 const FILE = 'private/directory.json';
 const [command, ...flags] = process.argv.slice(2);
@@ -32,8 +33,8 @@ function readStored() {
   try {
     JSON.parse(text);
     return text;
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`The existing directory in KV is not readable as JSON. Nothing was changed: ${error.message}`);
   }
 }
 
@@ -93,6 +94,7 @@ if (command === 'pull') {
   writeFileSync(FILE, JSON.stringify(JSON.parse(stored), null, 2) + '\n');
   console.log(`Pulled ${JSON.parse(stored).students.length} students into ${FILE}`);
 } else if (command === 'push') {
+  acquireMaintenanceLock(`data push ${where.slice(2)}`);
   let directory;
   try {
     directory = JSON.parse(readFileSync(FILE, 'utf8'));
@@ -109,6 +111,13 @@ if (command === 'pull') {
   if (where === '--remote' && (directory.demo || directory.students.some((student) => String(student.id).startsWith('demo-')))) {
     console.error(`Not pushed. ${FILE} holds demo entries, and with demo data the site treats the first entry as the viewer's own. Real data only.`);
     process.exit(1);
+  }
+  if (where === '--remote') {
+    const unstable = directory.students.filter((student) => !/^\d+$/.test(String(student.id || '')));
+    if (unstable.length) {
+      console.error(`Not pushed. ${unstable.length} entr${unstable.length === 1 ? 'y does' : 'ies do'} not have a stable numeric Discord id. Link them before publishing.`);
+      process.exit(1);
+    }
   }
 
   const previous = readStored();
@@ -130,8 +139,11 @@ if (command === 'pull') {
     const backupKey = 'backup:' + new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     const backupFile = 'private/.previous.json';
     writeFileSync(backupFile, previous);
-    kv('put', backupKey, '--path', backupFile);
-    rmSync(backupFile);
+    try {
+      kv('put', backupKey, '--path', backupFile);
+    } finally {
+      rmSync(backupFile, { force: true });
+    }
     console.log(`Kept the previous version as "${backupKey}"`);
   }
   kv('put', 'directory', '--path', FILE);

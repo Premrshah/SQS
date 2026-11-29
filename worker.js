@@ -32,9 +32,10 @@ async function route(request, env) {
     return new Response(`Not configured: ${problem}.`, { status: 500 });
   }
   const url = new URL(request.url);
-  // Everything is read-only except one thing: a member saving additions to their own entry.
+  // Everything is read-only except saving additions and deliberately ending a session.
   const saving = request.method === 'POST' && url.pathname === '/api/me';
-  if (request.method !== 'GET' && !saving) return new Response('Method not allowed.', { status: 405 });
+  const loggingOut = request.method === 'POST' && url.pathname === '/auth/logout';
+  if (request.method !== 'GET' && !saving && !loggingOut) return new Response('Method not allowed.', { status: 405 });
 
   // Discord accepts only the exact redirect address registered for the app, so every local
   // alias is sent to the one name that gets registered: localhost.
@@ -67,7 +68,7 @@ async function route(request, env) {
     case '/auth/callback':
       return callback(request, url, env);
     case '/auth/logout':
-      return redirect('/', [cookie(SESSION_COOKIE, '', 0, url)]);
+      return loggingOut ? logout(request, env, url) : new Response('Method not allowed.', { status: 405 });
     case '/robots.txt':
       // Crawlers cannot get past sign-in anyway; this tells the polite ones not to try. Discord's
       // link-preview fetcher is let in so a pasted link can show its card (it only ever sees the
@@ -144,12 +145,28 @@ async function storedDirectory(request, env) {
 // apart from the directory. A sync of the directory never touches them, and two members saving at
 // the same moment cannot overwrite each other. Nothing about when or how often someone edits is kept.
 
-let tableReady = false;
-async function additionsTable(env) {
-  if (!tableReady) {
-    await env.DB.prepare('CREATE TABLE IF NOT EXISTS additions (member_id TEXT PRIMARY KEY, links TEXT NOT NULL, contact TEXT NOT NULL)').run();
-    tableReady = true;
+const readyDatabases = new WeakMap();
+async function database(env) {
+  if (!env.DB) throw new Error('D1 is not configured.');
+  let ready = readyDatabases.get(env.DB);
+  if (!ready) {
+    ready = (async () => {
+      await env.DB.prepare('CREATE TABLE IF NOT EXISTS additions (member_id TEXT PRIMARY KEY, links TEXT NOT NULL, contact TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1)').run();
+      const columns = await env.DB.prepare('PRAGMA table_info(additions)').all();
+      if (!(columns.results || []).some((column) => column.name === 'revision')) {
+        try {
+          await env.DB.prepare('ALTER TABLE additions ADD COLUMN revision INTEGER NOT NULL DEFAULT 1').run();
+        } catch (error) {
+          // Another new Worker instance may have completed the same one-time migration first.
+          if (!/duplicate column/i.test(String(error && error.message))) throw error;
+        }
+      }
+      await env.DB.prepare('CREATE TABLE IF NOT EXISTS revoked_sessions (session_id TEXT PRIMARY KEY, expires INTEGER NOT NULL)').run();
+    })();
+    readyDatabases.set(env.DB, ready);
+    ready.catch(() => readyDatabases.delete(env.DB));
   }
+  await ready;
   return env.DB;
 }
 
@@ -159,12 +176,12 @@ async function additionsFor(env, memberIds) {
   const found = new Map();
   if (!env.DB || !memberIds.length) return found;
   try {
-    const db = await additionsTable(env);
+    const db = await database(env);
     const marks = memberIds.map(() => '?').join(', ');
-    const { results } = await db.prepare(`SELECT member_id, links, contact FROM additions WHERE member_id IN (${marks})`).bind(...memberIds).all();
+    const { results } = await db.prepare(`SELECT member_id, links, contact, revision FROM additions WHERE member_id IN (${marks})`).bind(...memberIds).all();
     for (const row of results || []) {
       try {
-        found.set(row.member_id, { links: JSON.parse(row.links), contact: JSON.parse(row.contact) });
+        found.set(row.member_id, { links: JSON.parse(row.links), contact: JSON.parse(row.contact), revision: Number(row.revision) || 1 });
       } catch {
         // An unreadable row is treated as nothing added.
       }
@@ -221,8 +238,8 @@ async function saveMine(request, env) {
   const memberId = ownEntryId(doc, viewer);
   if (!memberId) return json({ error: 'no_entry', message: 'You need an entry of your own before you can add to it.' }, 403);
 
-  const text = await request.text();
-  if (text.length > 8000) return json({ error: 'too_long', message: 'That is too much to save.' }, 413);
+  const text = await limitedText(request, 8000);
+  if (text == null) return json({ error: 'too_long', message: 'That is too much to save.' }, 413);
   let body;
   try {
     body = JSON.parse(text);
@@ -232,17 +249,33 @@ async function saveMine(request, env) {
   // The links from their introduction are not theirs to change here; they only limit how many can be added.
   const checked = cleanAdditions(body, ownIntroLinks(doc, viewer));
   if (checked.error) return json({ error: 'not_accepted', message: checked.error }, 400);
-
-  const db = await additionsTable(env);
-  const { links, contact } = checked.value;
-  if (links.length || contact.length) {
-    await db.prepare('INSERT INTO additions (member_id, links, contact) VALUES (?, ?, ?) ON CONFLICT(member_id) DO UPDATE SET links = excluded.links, contact = excluded.contact')
-      .bind(memberId, JSON.stringify(links), JSON.stringify(contact)).run();
-  } else {
-    // Removing everything removes the row, so nothing is kept about someone who added nothing.
-    await db.prepare('DELETE FROM additions WHERE member_id = ?').bind(memberId).run();
+  const revision = Number(body.revision);
+  if (!Number.isInteger(revision) || revision < 0) {
+    return json({ error: 'revision_required', message: 'Reload your entry before changing it.' }, 409);
   }
-  return json(ownSummary(doc, viewer, checked.value));
+
+  const db = await database(env);
+  const { links, contact } = checked.value;
+  let result = null;
+  let nextRevision = 0;
+  if (links.length || contact.length) {
+    if (revision === 0) {
+      result = await db.prepare('INSERT INTO additions (member_id, links, contact, revision) VALUES (?, ?, ?, 1) ON CONFLICT(member_id) DO NOTHING')
+        .bind(memberId, JSON.stringify(links), JSON.stringify(contact)).run();
+      nextRevision = 1;
+    } else {
+      result = await db.prepare('UPDATE additions SET links = ?, contact = ?, revision = revision + 1 WHERE member_id = ? AND revision = ?')
+        .bind(JSON.stringify(links), JSON.stringify(contact), memberId, revision).run();
+      nextRevision = revision + 1;
+    }
+  } else if (revision > 0) {
+    // Removing everything removes the row, so nothing is kept about someone who added nothing.
+    result = await db.prepare('DELETE FROM additions WHERE member_id = ? AND revision = ?').bind(memberId, revision).run();
+  }
+  if (result && Number(result.meta && result.meta.changes) !== 1) {
+    return json({ error: 'stale', message: 'Your entry changed in another tab. The latest version has been reloaded.' }, 409);
+  }
+  return json(ownSummary(doc, viewer, checked.value, nextRevision));
 }
 
 function json(data, status = 200, headers = {}) {
@@ -250,6 +283,34 @@ function json(data, status = 200, headers = {}) {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers },
   });
+}
+
+// Stop reading as soon as an edit exceeds the limit. Checking after request.text() would already
+// have buffered an arbitrarily large body in the Worker.
+async function limitedText(request, maxBytes) {
+  const stated = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(stated) && stated > maxBytes) {
+    if (request.body) await request.body.cancel().catch(() => {});
+    return null;
+  }
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
 }
 
 // ---------- Discord sign-in ----------
@@ -317,6 +378,7 @@ async function callback(request, url, env) {
     {
       id: member.user && member.user.id,
       name: member.user && member.user.username,
+      sid: randomToken(),
       guild: env.DISCORD_GUILD_ID,
       role: env.DISCORD_ROLE_ID || '',
       exp: Date.now() + SESSION_SECONDS * 1000,
@@ -326,7 +388,7 @@ async function callback(request, url, env) {
   return redirect('/', [clearState, cookie(SESSION_COOKIE, session, SESSION_SECONDS, url)]);
 }
 
-// ---------- sessions: a signed cookie, no server-side storage ----------
+// ---------- sessions: a signed cookie plus a revocation list ----------
 
 async function sealSession(data, env) {
   const payload = toBase64Url(new TextEncoder().encode(JSON.stringify(data)));
@@ -334,7 +396,7 @@ async function sealSession(data, env) {
   return payload + '.' + toBase64Url(new Uint8Array(signature));
 }
 
-async function readSession(request, env) {
+async function readSession(request, env, checkRevocation = true) {
   const [payload, signature] = (readCookie(request, SESSION_COOKIE) || '').split('.');
   if (!payload || !signature) return null;
   try {
@@ -347,10 +409,39 @@ async function readSession(request, env) {
     if (!valid) return null;
     const data = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
     const sameRule = data.guild === env.DISCORD_GUILD_ID && (data.role || '') === (env.DISCORD_ROLE_ID || '');
-    return sameRule && data.exp > Date.now() ? data : null;
+    if (!sameRule || data.exp <= Date.now() || !/^[A-Za-z0-9_-]{20,64}$/.test(String(data.sid || ''))) return null;
+    if (checkRevocation && env.DB) {
+      const db = await database(env);
+      const revoked = await db.prepare('SELECT session_id FROM revoked_sessions WHERE session_id = ? AND expires > ?')
+        .bind(data.sid, Date.now()).all();
+      if ((revoked.results || []).length) return null;
+    }
+    return data;
   } catch {
     return null;
   }
+}
+
+async function logout(request, env, url) {
+  const fetchSite = request.headers.get('Sec-Fetch-Site');
+  if (request.headers.get('X-Catalog-Page') !== '1' || (fetchSite && fetchSite !== 'same-origin')) {
+    return json({ error: 'page_only' }, 403);
+  }
+  const session = await readSession(request, env, false);
+  if (session) {
+    if (!env.DB) return json({ error: 'not_available', message: 'Sign out is temporarily unavailable.' }, 503);
+    try {
+      const db = await database(env);
+      await db.prepare('INSERT INTO revoked_sessions (session_id, expires) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET expires = excluded.expires')
+        .bind(session.sid, session.exp).run();
+      // Expired revocations no longer serve a purpose. Cleanup is deliberately best-effort.
+      try { await db.prepare('DELETE FROM revoked_sessions WHERE expires <= ?').bind(Date.now()).run(); } catch { /* next logout can retry */ }
+    } catch (error) {
+      console.error('Could not revoke session:', error);
+      return json({ error: 'not_available', message: 'Sign out is temporarily unavailable.' }, 503);
+    }
+  }
+  return new Response(null, { status: 204, headers: { 'Set-Cookie': cookie(SESSION_COOKIE, '', 0, url) } });
 }
 
 function sessionKey(env) {

@@ -33,8 +33,9 @@
     { "binding": "DB", "database_name": "sqs-catalog", "database_id": "3a99b1ad-7217-4707-a100-077697ddfd41" }
   ],
 
-  // Anti-scraping. The list comes a page at a time (searching fetches pages as you type, hence the
-  // larger allowance); full intros and contact details are fetched one person at a time.
+  // Anti-scraping. Cloudflare applies these approximate counters separately at each location. The
+  // list comes a page at a time (searching fetches pages as you type, hence the larger allowance);
+  // full intros and contact details are fetched one person at a time.
   "ratelimits": [
     { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 90, "period": 60 } },
     { "name": "DETAIL_LIMITER", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }

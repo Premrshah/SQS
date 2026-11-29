@@ -127,6 +127,9 @@
     font: inherit;
     outline: none;
   }
+  /* The opened menu is drawn by the browser. Without colours of its own it can come out as the
+     page's light text on the browser's white menu in dark mode, so both are stated here. */
+  .mine select, .mine option { background-color: var(--paper); color: var(--ink); }
   .mine input { flex: 1 1 220px; min-width: 0; }
   .mine select:focus, .mine input:focus { box-shadow: 0 2px 0 var(--ink); }
   .mine form button { font-weight: 700; }
@@ -135,6 +138,7 @@
   footer { border-top: 2px solid var(--ink); padding-top: 14px; font-size: 14px; color: var(--quiet); }
   footer p { max-width: 66ch; margin: 0; }
   footer .side { display: flex; flex-direction: column; align-items: flex-start; }
+  footer .side button { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 
   @media (max-width: 599px) {
     .page { padding: 32px 18px 72px; }
@@ -199,7 +203,7 @@
   </p>
 
   <footer class="row">
-    <div class="side"><a href="/auth/logout">Sign out</a><a href="/privacy">Privacy</a></div>
+    <div class="side"><button type="button" id="logout">Sign out</button><a href="/privacy">Privacy</a></div>
     <p class="main">Entries are pulled direct from the Discord channel, please contact me on Discord (alvinhuanggg) if you want anything changed or removed, I’d be happy to oblige!</p>
   </footer>
 </div>
@@ -218,6 +222,7 @@
   var open = new Set();      // intros currently shown in full
   var latest = 0;            // only the newest request is allowed to draw
   var editing = false;       // whether the form for adding to your own entry is open
+  var editNotice = '';       // explains a rejected edit after the latest entry is reloaded
   var loadingMore = false;   // a further page of the list is on its way
   var CONTACT_KINDS = ['Email', 'Instagram', 'X', 'Telegram', 'Phone', 'Other'];
 
@@ -273,7 +278,13 @@
     if (!fromTheTop) params.set('page', view.page + 1);
     return ask('/api/directory', params).then(function (data) {
       if (mine !== latest) return false;
+      if (!fromTheTop && view.version && data.version !== view.version) {
+        // Never append positions from two catalog versions. Start again at page one instead.
+        details.clear(); open.clear();
+        return load(true);
+      }
       if (data.version !== view.version) { details.clear(); open.clear(); }
+      data.entries.forEach(function (person) { person._version = data.version; });
       data.entries = fromTheTop ? data.entries : view.entries.concat(data.entries);
       view = data;
       render();
@@ -315,14 +326,20 @@
     });
   }
 
+  function detailKey(person) { return String(person._version || view.version) + ':' + person.key; }
+
   // Makes sure one person's full intro and contact details are here, then carries on.
   function need(person, button, then) {
-    if (details.has(person.key)) { then(); return; }
+    var version = person._version || view.version;
+    var cacheKey = detailKey(person);
+    if (details.has(cacheKey)) { then(); return; }
     var label = button.textContent;
     button.disabled = true;
     button.textContent = 'Loading';
-    ask('/api/entry', new URLSearchParams({ key: person.key, v: view.version })).then(function (detail) {
-      details.set(person.key, detail);
+    ask('/api/entry', new URLSearchParams({ key: person.key, v: version })).then(function (detail) {
+      // A response for an older list must not refill the cache after that list was replaced.
+      if (view.version !== version) return;
+      details.set(cacheKey, detail);
       then();
     }).catch(function (error) {
       // The catalog was updated since this list was fetched, so positions have moved. Start again.
@@ -419,21 +436,30 @@
 
       function save(next) {
         mine.querySelectorAll('button, input, select').forEach(function (control) { control.disabled = true; });
+        next.revision = person.editRevision;
         send('/api/me', next).then(function (response) {
           if (response.status === 401) { location.reload(); return null; }
           return response.json().catch(function () { return {}; }).then(function (reply) {
             if (!response.ok) {
+              if (response.status === 409) {
+                editNotice = reply.message || 'Your entry changed in another tab. The latest version has been reloaded.';
+                load(true);
+                return;
+              }
               paintMine(response.status === 429 ? 'Too many changes in a short time. Try again in a minute.'
                 : reply.message || 'That could not be saved. Try again.');
               return;
             }
+            editNotice = '';
             person.added = reply.added;
+            person.editRevision = reply.editRevision;
             person.links = reply.links;
             person.linkRoom = reply.linkRoom;
             person.hasContact = reply.hasContact;
             // Contact details shown for this entry may be out of date now; fetch them again if they were showing.
-            var wasShowing = details.has(person.key);
-            details.delete(person.key);
+            var cacheKey = detailKey(person);
+            var wasShowing = details.has(cacheKey);
+            details.delete(cacheKey);
             if (wasShowing) need(person, el('button'), function () { paint(); });
             else paint();
             var field = mine.querySelector('input');
@@ -500,16 +526,17 @@
       });
       mine.append(form);
 
-      if (message) {
-        var problem = el('p', 'mine-error', message);
+      if (message || editNotice) {
+        var problem = el('p', 'mine-error', message || editNotice);
         problem.setAttribute('role', 'alert');
         mine.append(problem);
       }
     }
 
     function paint(focus) {
-      var detail = details.get(person.key);
-      var full = Boolean(detail) && open.has(person.key);
+      var cacheKey = detailKey(person);
+      var detail = details.get(cacheKey);
+      var full = Boolean(detail) && open.has(cacheKey);
 
       intro.textContent = '';
       intro.append(highlight(full ? detail.intro : person.excerpt, terms));
@@ -520,14 +547,14 @@
         toggle.setAttribute('aria-expanded', String(full));
         toggle.addEventListener('click', function () {
           if (full) {
-            open.delete(person.key);
+            open.delete(cacheKey);
             paint('more');
             // Closing from the end of a long intro would otherwise leave the reader somewhere
             // further down the list. If this entry's start has scrolled away, bring it back.
             if (li.getBoundingClientRect().top < 0) li.scrollIntoView({ block: 'start' });
             return;
           }
-          need(person, toggle, function () { open.add(person.key); paint('more'); });
+          need(person, toggle, function () { open.add(cacheKey); paint('more'); });
         });
         intro.append(' ', toggle);
       }
@@ -547,9 +574,9 @@
       if (detail) {
         detail.contact.forEach(function (item) {
           var node;
-          if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value)) {
+          if (/^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/.test(item.value)) {
             node = el('a', '', item.value);
-            node.href = 'mailto:' + item.value;
+            node.href = 'mailto:' + encodeURIComponent(item.value).replace('%40', '@');
           } else {
             node = el('span', '', (item.label ? item.label + ' ' : '') + item.value);
           }
@@ -618,17 +645,15 @@
 
   // ---------- what the reader does ----------
 
-  // Filters live in the URL hash, so a filtered view can be shared as a link.
+  // Subject and ordering live in the URL hash. Free-text searches stay in this tab.
   function readHash() {
     var params = new URLSearchParams(location.hash.slice(1));
     var sort = params.get('sort');
-    state.q = params.get('q') || '';
     state.subject = params.get('s') || '';
     state.sort = sort === 'az' || sort === 'new' || sort === 'you' ? sort : '';
   }
   function writeHash() {
     var params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
     if (state.subject) params.set('s', state.subject);
     if (state.sort) params.set('sort', state.sort);
     var hash = params.toString();
@@ -661,7 +686,7 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
   });
-  window.addEventListener('hashchange', function () { readHash(); load(true); });
+  window.addEventListener('hashchange', function () { readHash(); writeHash(); load(true); });
 
   // Light or dark: follows the system until the reader picks one, then remembers the pick.
   var root = document.documentElement;
@@ -676,6 +701,23 @@
   });
   if (systemDark.addEventListener) systemDark.addEventListener('change', labelTheme);
   labelTheme();
+
+  // Sign-out is an intentional same-page POST. The server revokes this exact session before
+  // clearing the cookie, so a copied older cookie cannot keep using it.
+  $('logout').addEventListener('click', function () {
+    var button = $('logout');
+    button.disabled = true;
+    button.textContent = 'Signing out';
+    fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Catalog-Page': '1' } })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        location.assign('/');
+      })
+      .catch(function () {
+        button.disabled = false;
+        button.textContent = 'Sign out failed. Try again';
+      });
+  });
 
   // ---------- "Top 5 peers": a picture of the first five people of your own ranking ----------
 
@@ -777,6 +819,7 @@
   });
 
   readHash();
+  writeHash();
   load(true);
 })();
 </script>

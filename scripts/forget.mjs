@@ -15,6 +15,7 @@
 // Anthropic) kept while it was processing their intro. It says so when it finishes.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { acquireMaintenanceLock } from './maintenance-lock.mjs';
 
 const args = process.argv.slice(2);
 const where = args.includes('--local') ? '--local' : '--remote';
@@ -25,6 +26,7 @@ if (!named) {
 }
 const handle = /^\d+$/.test(named) || named.startsWith('u:') ? null : named.replace(/^@/, '').toLowerCase();
 const ids = new Set(handle ? [] : [named]);
+acquireMaintenanceLock(`forget ${named} ${where.slice(2)}`);
 
 function kv(...parts) {
   return execFileSync('npx', ['wrangler', 'kv', 'key', ...parts, '--binding', 'DIRECTORY', where], {
@@ -50,6 +52,8 @@ function write(key, doc) {
   writeFileSync(file, JSON.stringify(doc));
   try {
     kv('put', key, '--path', file);
+    const stored = read(key);
+    if (!stored || JSON.stringify(stored) !== JSON.stringify(doc)) throw new Error(`KV did not verify the replacement of "${key}".`);
   } finally {
     rmSync(file, { force: true });
   }
@@ -104,6 +108,7 @@ if (handle) {
 // ---------- remove them ----------
 
 const report = [];
+const failures = [];
 
 if (live === undefined) {
   console.error('The live directory in KV is not readable as JSON, so nothing was changed. Fix that first.');
@@ -119,6 +124,7 @@ const unreadable = [];
 for (const backup of backups) {
   if (backup.doc === undefined) {
     unreadable.push(backup.key);
+    failures.push(`backup ${backup.key} is not readable as JSON`);
   } else if (backup.doc && scrub(backup.doc)) {
     write(backup.key, backup.doc);
     cleaned++;
@@ -135,11 +141,20 @@ for (const id of ids) {
     execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--command', `DELETE FROM additions WHERE member_id = '${id}'`], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
+    const checked = execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', where, '--json', '--command', `SELECT COUNT(*) AS count FROM additions WHERE member_id = '${id}'`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    });
+    const result = JSON.parse(checked);
+    const count = Number(result && result[0] && result[0].results && result[0].results[0] && result[0].results[0].count);
+    if (count !== 0) throw new Error(`D1 still has ${count} row(s) for ${id}`);
     additions = 'removed';
   } catch (error) {
     const text = String(error.stderr) + String(error.stdout);
     if (/no such table/i.test(text)) additions = 'nobody has added anything yet';
-    else additions = 'COULD NOT BE CHECKED: ' + (text.split('\n').find((line) => /error/i.test(line)) || error.message).trim().slice(0, 160);
+    else {
+      additions = 'COULD NOT BE CHECKED: ' + (text.split('\n').find((line) => /error/i.test(line)) || error.message).trim().slice(0, 160);
+      failures.push(`D1: ${additions}`);
+    }
   }
 }
 report.push(`Their own added links and contact details (D1): ${additions}.`);
@@ -163,7 +178,14 @@ for (const name of existsSync('private') ? readdirSync('private') : []) {
 }
 report.push(`Saved Jev scores on this computer: ${pairs} pairs removed.`);
 
-console.log(`Forgot ${[...ids].join(', ')} (${where.slice(2)}).\n- ` + report.join('\n- '));
+// Production erasure also removes every local Wrangler emulator snapshot. These are disposable
+// development copies; the next local run starts from the fictional demo data until data is pushed.
+if (where === '--remote' && existsSync('.wrangler/state')) {
+  rmSync('.wrangler/state', { recursive: true, force: true });
+  report.push('Local Wrangler emulator snapshots: removed.');
+}
+
+console.log(`${failures.length ? 'Deletion incomplete for' : 'Forgot'} ${[...ids].join(', ')} (${where.slice(2)}).\n- ` + report.join('\n- '));
 if (unreadable.length) {
   console.log(`\nThese backups could not be read as JSON and were left alone. Check them by hand:\n- ` + unreadable.join('\n- '));
 }
@@ -174,3 +196,7 @@ Not covered, because this project does not hold it:
 - whatever TypeSafe AI kept from scoring requests (ask TypeSafe to delete it, or turn on zero data retention)
 - whatever the assistant that files intros kept in its own records of that work
 - Cloudflare's own recoverable history of the additions database, which runs out by itself (7 days on the free plan, 30 on paid)`);
+if (failures.length) {
+  console.error(`\nDeletion was not completed:\n- ` + failures.join('\n- '));
+  process.exitCode = 1;
+}

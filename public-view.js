@@ -61,13 +61,8 @@ function prepare(doc, viewer) {
     .sort((a, b) => String(b.posted || '').localeCompare(String(a.posted || '')));
 
   // The Discord id decides whose entry is whose, and it does not change when someone renames
-  // themselves. The handle is only a fallback for entries filed without an id, so a renamed or
-  // reused handle can never claim an entry that belongs to a different id.
-  const viewerName = String(viewer.username || '').toLowerCase();
+  // themselves. Entries filed without a stable id stay read-only until they are linked to one.
   let mine = viewer.id ? kept.findIndex((student) => student.id === viewer.id) : -1;
-  if (mine === -1 && viewerName) {
-    mine = kept.findIndex((student) => !hasDiscordId(student) && String(student.discord || '').toLowerCase() === viewerName);
-  }
   // Demo data has nobody real in it, so the first demo entry stands in for the viewer.
   const standIn = mine === -1 && Boolean(doc.demo) && kept.length > 0;
   if (standIn) mine = 0;
@@ -156,7 +151,7 @@ export function cleanAdditions(input, introLinks = [], { stored = false } = {}) 
     const value = String((item && item.value) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
     if (!label || !value) return { error: 'Each contact detail needs a kind and a value.' };
     if (value.length > 100) return { error: 'A contact detail can be at most 100 characters.' };
-    if (label === 'Email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { error: 'That email address does not look right.' };
+    if (label === 'Email' && !/^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/.test(value)) return { error: 'That email address does not look right.' };
     if (!contact.some((other) => other.value.toLowerCase() === value.toLowerCase())) contact.push({ label, value });
   }
   return { value: { links, contact } };
@@ -267,13 +262,17 @@ export function listView(doc, viewer, query = {}) {
     build(additions = new Map()) {
       return {
         ...around,
-        entries: slice.map((index) => summary(kept[index], index, channelUrl, terms, index === mine, addedBy(additions.get(kept[index].id), linksOf(kept[index])))),
+        entries: slice.map((index) => {
+          const extra = additions.get(kept[index].id);
+          return summary(kept[index], index, channelUrl, terms, index === mine,
+            addedBy(extra, linksOf(kept[index])), Number.isInteger(extra && extra.revision) ? extra.revision : 0);
+        }),
       };
     },
   };
 }
 
-function summary(student, index, channelUrl, terms, isViewer, added) {
+function summary(student, index, channelUrl, terms, isViewer, added, editRevision) {
   const intro = String(student.intro || '').trim();
   const cut = excerptOf(intro);
   const shown = cut ? cut.text : intro;
@@ -301,7 +300,7 @@ function summary(student, index, channelUrl, terms, isViewer, added) {
     ...(badge ? { badge } : {}),
     // Only on the viewer's own entry: what they added themselves, so they can change it, and how
     // many more links there is room for.
-    ...(isViewer ? { you: true, added, linkRoom: Math.max(0, MAX_LINKS - links.length) } : {}),
+    ...(isViewer ? { you: true, added, editRevision, linkRoom: Math.max(0, MAX_LINKS - links.length) } : {}),
   };
 }
 
@@ -319,13 +318,14 @@ export function detailView(doc, viewer, key) {
 }
 
 // What the viewer's own entry shows once their additions are merged in. Used to answer a save.
-export function ownSummary(doc, viewer, extra) {
+export function ownSummary(doc, viewer, extra, editRevision = 0) {
   const { kept, mine, standIn } = prepare(doc, viewer);
   if (mine === -1 || standIn) return null;
   const added = addedBy(extra, linksOf(kept[mine]));
   const links = mergeLinks(linksOf(kept[mine]), added.links);
   return {
     added,
+    editRevision,
     links,
     linkRoom: Math.max(0, MAX_LINKS - links.length),
     hasContact: contactOf(kept[mine]).length + added.contact.length > 0,

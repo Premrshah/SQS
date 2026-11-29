@@ -89,6 +89,10 @@ function get(env, path, cookies = '', headers = { 'X-Catalog-Page': '1', 'Sec-Fe
 
 // Sends what the page sends when a member saves additions to their own entry.
 function post(env, path, body, cookies = '', headers = { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'same-origin' }) {
+  if (path === '/api/me' && body && typeof body === 'object' && !Array.isArray(body) && !Object.hasOwn(body, 'revision')) {
+    const row = env.DB && env.DB.rows && env.DB.rows.get('42');
+    body = { ...body, revision: row ? Number(row.revision) || 1 : 0 };
+  }
   return worker.fetch(new Request(ORIGIN + path, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json', ...(cookies ? { Cookie: cookies } : {}) },
@@ -99,18 +103,51 @@ function post(env, path, body, cookies = '', headers = { 'X-Catalog-Page': '1', 
 // A stand-in for the D1 table that holds what members add to their own entries.
 function fakeDb() {
   const rows = new Map();
+  const revoked = new Map();
   return {
     rows,
+    revoked,
     prepare(sql) {
       let values = [];
       const statement = {
         bind(...given) { values = given; return statement; },
         async run() {
-          if (sql.startsWith('INSERT')) rows.set(values[0], { member_id: values[0], links: values[1], contact: values[2] });
-          if (sql.startsWith('DELETE')) rows.delete(values[0]);
-          return { success: true };
+          let changes = 0;
+          if (sql.startsWith('INSERT INTO additions')) {
+            if (!rows.has(values[0])) {
+              rows.set(values[0], { member_id: values[0], links: values[1], contact: values[2], revision: 1 });
+              changes = 1;
+            }
+          } else if (sql.startsWith('UPDATE additions')) {
+            const [links, contact, memberId, expected] = values;
+            const row = rows.get(memberId);
+            if (row && (Number(row.revision) || 1) === expected) {
+              rows.set(memberId, { member_id: memberId, links, contact, revision: expected + 1 });
+              changes = 1;
+            }
+          } else if (sql.startsWith('DELETE FROM additions')) {
+            const row = rows.get(values[0]);
+            if (row && (values.length === 1 || (Number(row.revision) || 1) === values[1])) {
+              rows.delete(values[0]);
+              changes = 1;
+            }
+          } else if (sql.startsWith('INSERT INTO revoked_sessions')) {
+            revoked.set(values[0], values[1]);
+            changes = 1;
+          } else if (sql.startsWith('DELETE FROM revoked_sessions')) {
+            for (const [id, expires] of revoked) if (expires <= values[0]) { revoked.delete(id); changes++; }
+          }
+          return { success: true, meta: { changes } };
         },
-        async all() { return { results: values.filter((id) => rows.has(id)).map((id) => rows.get(id)) }; },
+        async all() {
+          if (sql.startsWith('PRAGMA table_info')) {
+            return { results: ['member_id', 'links', 'contact', 'revision'].map((name) => ({ name })) };
+          }
+          if (sql.includes('FROM revoked_sessions')) {
+            return { results: revoked.has(values[0]) && revoked.get(values[0]) > values[1] ? [{ session_id: values[0] }] : [] };
+          }
+          return { results: values.filter((id) => rows.has(id)).map((id) => rows.get(id)) };
+        },
       };
       return statement;
     },
@@ -554,9 +591,10 @@ test('the viewer is told which entry is theirs, decided by Discord id', async (t
   ])));
   assert.deepEqual(marked(both), ['Real Maya']);
 
-  // Only an entry filed without a Discord id falls back to the handle.
+  // An entry filed without a stable Discord id stays read-only, even when its handle matches.
   const legacy = await load(makeEnv(directoryWith([{ id: 'u:maya', name: 'Maya', discord: 'Maya', intro: 'x' }])));
-  assert.deepEqual(marked(legacy), ['Maya']);
+  assert.deepEqual(marked(legacy), []);
+  assert.equal(legacy.listed, false);
 
   // Someone who opted out has no entry, and so nothing marked.
   const out = await load(makeEnv(directoryWith([{ id: '42', name: 'Maya', intro: 'x' }], { optOut: ['42'] })));
@@ -655,13 +693,19 @@ test('sessions expire after a day, forcing a fresh membership and role check', a
   assert.equal(await (await get(env, '/', cookies)).text(), '<h1>sign-in page</h1>');
 });
 
-test('signing out clears the session', async (t) => {
+test('signing out is a same-page POST that revokes the existing session', async (t) => {
   fakeDiscord(t);
-  const env = makeEnv();
-  await signIn(env, 'member');
-  const out = await get(env, '/auth/logout');
-  assert.equal(out.status, 302);
+  const env = withDb();
+  const { cookies } = await signIn(env, 'member');
+
+  assert.equal((await get(env, '/auth/logout', cookies)).status, 405);
+  assert.equal((await post(env, '/auth/logout', {}, cookies, { 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  const out = await post(env, '/auth/logout', {}, cookies);
+  assert.equal(out.status, 204);
   assert.match(out.headers.getSetCookie()[0], /^sqs_session=; .*Max-Age=0/);
+  // A copy made before logout is no longer accepted.
+  assert.equal((await get(env, '/api/directory', cookies)).status, 401);
+  assert.equal(env.DB.revoked.size, 1);
 });
 
 test('the demo entries show until real data is synced', async (t) => {
@@ -756,6 +800,7 @@ test('what a member tries to add is checked before it is kept', async (t) => {
     'too many contact details': { contact: Array.from({ length: 6 }, (_, i) => ({ label: 'Other', value: 'v' + i })) },
     'a contact kind that does not exist': { contact: [{ label: '<b>Admin</b>', value: 'x' }] },
     'an email that is not one': { contact: [{ label: 'Email', value: 'not an email' }] },
+    'an email that supplies compose fields': { contact: [{ label: 'Email', value: 'maya@example.com?subject=surprise' }] },
     'a contact detail that is far too long': { contact: [{ label: 'Other', value: 'x'.repeat(101) }] },
     'a list instead of an object': ['example.com'],
   };
@@ -766,6 +811,12 @@ test('what a member tries to add is checked before it is kept', async (t) => {
   }
   assert.equal((await post(env, '/api/me', '{not json', cookies)).status, 400);
   assert.equal((await post(env, '/api/me', { links: ['example.com/' + 'x'.repeat(9000)] }, cookies)).status, 413);
+  const declaredHuge = await worker.fetch(new Request(ORIGIN + '/api/me', {
+    method: 'POST',
+    headers: { Cookie: cookies, 'X-Catalog-Page': '1', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', 'Content-Length': '9000000' },
+    body: JSON.stringify({ revision: 0, links: [] }),
+  }), env);
+  assert.equal(declaredHuge.status, 413);
   assert.equal(env.DB.rows.size, 0);
 
   // What is kept is tidied: a missing "https://" is added, and line breaks cannot be smuggled in.
@@ -773,6 +824,37 @@ test('what a member tries to add is checked before it is kept', async (t) => {
   const row = env.DB.rows.get('42');
   assert.deepEqual(JSON.parse(row.links), [{ label: 'example.com', url: 'https://example.com/Me' }]);
   assert.doesNotMatch(JSON.parse(row.contact)[0].value, /\n/);
+});
+
+test('an older tab cannot restore a contact detail changed in a newer tab', async (t) => {
+  fakeDiscord(t);
+  const env = withDb();
+  const { cookies } = await signIn(env, 'member');
+  const first = await post(env, '/api/me', {
+    revision: 0,
+    links: ['first.example'],
+    contact: [{ label: 'Email', value: 'maya@example.com' }],
+  }, cookies);
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).editRevision, 1);
+
+  // Both tabs started from revision 1. One removes the address; the stale tab then tries to put
+  // its old snapshot back while adding an unrelated link.
+  const removed = await post(env, '/api/me', { revision: 1, links: ['first.example'], contact: [] }, cookies);
+  assert.equal(removed.status, 200);
+  assert.equal((await removed.json()).editRevision, 2);
+  const stale = await post(env, '/api/me', {
+    revision: 1,
+    links: ['first.example', 'second.example'],
+    contact: [{ label: 'Email', value: 'maya@example.com' }],
+  }, cookies);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).error, 'stale');
+  assert.deepEqual(JSON.parse(env.DB.rows.get('42').contact), []);
+  assert.deepEqual(JSON.parse(env.DB.rows.get('42').links).map((link) => link.url), ['https://first.example/']);
+
+  const missing = await post(env, '/api/me', { revision: undefined, links: ['other.example'] }, cookies);
+  assert.equal(missing.status, 409);
 });
 
 test('an entry has at most six links, and the ones from the introduction cannot be removed', async (t) => {
@@ -903,7 +985,11 @@ test('additions need somewhere to be kept, a real entry, and survive bad stored 
 
   // If the store itself fails, the catalog still loads.
   const failing = withDb();
-  failing.DB.prepare = () => { throw new Error('store is down'); };
+  const prepare = failing.DB.prepare.bind(failing.DB);
+  failing.DB.prepare = (sql) => {
+    if (sql.startsWith('SELECT member_id')) throw new Error('additions are down');
+    return prepare(sql);
+  };
   t.mock.method(console, 'error', () => {});
   const fourth = await signIn(failing, 'member');
   assert.equal((await get(failing, '/api/directory', fourth.cookies)).status, 200);
