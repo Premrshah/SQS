@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cutProblems } from '../scripts/cuts.mjs';
 import { applyRemovals, removalsFrom } from '../scripts/removals.mjs';
-import { detailView, introWithout, listView } from '../public-view.js';
+import { detailView, introWithout, listView, marksOn } from '../public-view.js';
 
 const INTRO = "Hey, I'm Maya, 17, a junior, from Toronto. I build things.";
 const CUTS = { age: [[', 17', '']], grade: [[', a junior', '']], location: [[', from Toronto', '']] };
@@ -108,6 +108,20 @@ test('a removal is made permanent in the stored copy: the words and their labels
   assert.equal(applyRemovals(doc, new Map([['42', ['age', 'grade', 'location']]])), 1);
   assert.deepEqual([mine.intro, mine.texts, mine.cuts], ["Hey, I'm Maya. I build things.", undefined, undefined]);
   assert.deepEqual(cutProblems(mine, 'Maya', false), []);
+});
+
+test('only the words that actually go are marked, even when a piece is reworded', () => {
+  const intro = 'Hi! I’m Maya, and I’m based in Lisbon, originally from Porto.\n\nI finished school in 2024 — I’ve been spending my days since then painting. More.';
+  const student = { id: '1', name: 'Maya', intro, cuts: {
+    location: [[' and I’m based in Lisbon,', '']],
+    grade: [['I finished school in 2024 — I’ve been spending my days since then painting.', 'I’ve been spending my days painting.']],
+    age: [['18, in', 'In']],
+  } };
+  const marked = (hides = []) => marksOn(student, new Set(hides)).map((mark) => mark.kind + ':' + introWithout(student, hides).slice(mark.from, mark.to));
+  assert.deepEqual(marked(), ['location:and I’m based in Lisbon', 'grade:I finished school in 2024 —', 'grade:since then']);
+  assert.deepEqual(marked(['location']), ['grade:I finished school in 2024 —', 'grade:since then']);
+  // The intro itself reads right once they are gone: nothing is cut on the underline alone.
+  assert.equal(introWithout(student, ['grade', 'location']), 'Hi! I’m Maya, originally from Porto.\n\nI’ve been spending my days painting. More.');
 });
 
 test('a school year given as a field is shown, removable and deleted like the others', () => {

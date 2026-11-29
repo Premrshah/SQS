@@ -160,43 +160,78 @@ function introOf(student, hides) {
   if (!hides.size && student.selectedIntro) text = [text, student.selectedIntro].filter(Boolean).join('\n\n');
   return text.trim();
 }
+// Which words of `words` are not in `instead`, as [{ from, to }] within `words`: the words that
+// actually go when one replaces the other. Words are compared without their case or the
+// punctuation around them, so "18," and "18." count as the same word.
+function wordsGone(words, instead) {
+  const split = (text) => {
+    const found = [];
+    const pattern = /\S+/g;
+    let match;
+    while ((match = pattern.exec(text))) {
+      found.push({ from: match.index, to: match.index + match[0].length, word: match[0].toLowerCase().replace(/^[.,!?;:()]+|[.,!?;:()]+$/g, '') || match[0] });
+    }
+    return found;
+  };
+  const a = split(words);
+  const b = split(instead);
+  // The same words at either end stay; only the middle needs comparing.
+  let head = 0;
+  while (head < a.length && head < b.length && a[head].word === b[head].word) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail].word === b[b.length - 1 - tail].word) tail++;
+  const left = a.slice(head, a.length - tail);
+  const right = b.slice(head, b.length - tail);
+  // Longest run of words the two middles share, in order; what is not on it has gone.
+  const kept = new Set();
+  if (left.length * right.length <= 250000) {
+    const table = Array.from({ length: left.length + 1 }, () => new Uint16Array(right.length + 1));
+    for (let i = left.length - 1; i >= 0; i--) {
+      for (let j = right.length - 1; j >= 0; j--) {
+        table[i][j] = left[i].word === right[j].word ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+      }
+    }
+    for (let i = 0, j = 0; i < left.length && j < right.length;) {
+      if (left[i].word === right[j].word) { kept.add(i); i++; j++; } else if (table[i + 1][j] >= table[i][j + 1]) i++; else j++;
+    }
+  }
+  const spans = [];
+  left.forEach((token, i) => {
+    if (kept.has(i)) return;
+    const last = spans[spans.length - 1];
+    if (last && last.through === i - 1) { last.to = token.to; last.through = i; } else spans.push({ from: token.from, to: token.to, through: i });
+  });
+  return spans.map(({ from, to }) => ({ from, to }));
+}
+
 // For the viewer's own entry: where, in the intro as it is shown to them, the words stand that
 // each kind they could still remove would take out. The page underlines these and offers to
 // remove them. Returns [{ from, to, kind }], in order and without overlaps.
 export function marksOn(student, hides) {
   const shown = introOf({ ...student, selectedIntro: undefined }, hides);
   const marks = [];
-  // Only what actually differs between a piece and what replaces it is marked, without the
-  // commas and spaces around it: "17-year-old" out of "a 17-year-old senior" -> "a senior".
-  const core = (from, words, instead) => {
-    let tail = 0;
-    while (tail < words.length && tail < instead.length && words[words.length - 1 - tail] === instead[instead.length - 1 - tail]) tail++;
-    let head = 0;
-    while (head < words.length - tail && head < instead.length - tail && words[head] === instead[head]) head++;
-    let start = from + head;
-    let end = from + words.length - tail;
-    while (start < end && /[\s,]/.test(shown[start])) start++;
-    while (end > start && /[\s,]/.test(shown[end - 1])) end--;
-    if (end <= start) return null;
-    // Never half a word.
-    const inWord = (at) => at >= 0 && at < shown.length && /[\p{L}\p{N}'’]/u.test(shown[at]);
-    while (inWord(start - 1) && inWord(start)) start--;
-    while (inWord(end - 1) && inWord(end)) end++;
-    return { from: start, to: end };
+  // The words that go, without the commas and spaces around them. A piece whose replacement
+  // keeps none of its words apart is marked whole.
+  const add = (at, words, instead, kind) => {
+    const spans = wordsGone(words, instead);
+    for (const span of spans.length ? spans : [{ from: 0, to: words.length }]) {
+      let from = at + span.from;
+      let to = at + span.to;
+      while (from < to && /[\s,]/.test(shown[from])) from++;
+      while (to > from && /[\s,]/.test(shown[to - 1])) to--;
+      if (to > from) marks.push({ from, to, kind });
+    }
   };
   for (const kind of HIDEABLE) {
     if (hides.has(kind)) continue;
     if (student.texts && typeof student.texts === 'object') {
-      // No labels left: the words are where the intro and the text without them part ways.
-      if (typeof student.texts[kind] !== 'string') continue;
-      const span = core(0, shown, student.texts[kind].trim());
-      if (span) marks.push({ ...span, kind });
+      // No labels left: the words are where the intro and the text without them differ.
+      if (typeof student.texts[kind] === 'string') add(0, shown, student.texts[kind].trim(), kind);
     } else {
       for (const pair of (student.cuts && Array.isArray(student.cuts[kind]) && student.cuts[kind]) || []) {
         if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[0]) continue;
         const at = shown.indexOf(pair[0]);
-        const span = at === -1 ? null : core(at, pair[0], typeof pair[1] === 'string' ? pair[1] : '');
-        if (span) marks.push({ ...span, kind });
+        if (at !== -1) add(at, pair[0], typeof pair[1] === 'string' ? pair[1] : '', kind);
       }
     }
   }
@@ -212,6 +247,23 @@ export function marksOn(student, hides) {
     end = mark.to;
   }
   return apart;
+}
+
+// What the intro would read like after each removal the viewer could still make: the sentences
+// that change, so they can see the result before deciding. '' means sentences are only taken out.
+function previewsOf(student, hides) {
+  const sentences = (text) => text.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+  const now = introOf({ ...student, selectedIntro: undefined }, hides);
+  const before = new Set(sentences(now));
+  const previews = {};
+  for (const kind of HIDEABLE) {
+    if (hides.has(kind)) continue;
+    const then = introOf({ ...student, selectedIntro: undefined }, new Set([...hides, kind]));
+    if (then === now) continue;
+    const changed = sentences(then).filter((sentence) => !before.has(sentence)).slice(0, 2).join(' … ');
+    previews[kind] = changed.length > 240 ? changed.slice(0, 240).trimEnd() + '…' : changed;
+  }
+  return previews;
 }
 
 // The marks for the whole intro and for the opening of it that the list shows.
@@ -233,7 +285,7 @@ function ownMarks(student, hides, excerpt) {
       from = at + words.length;
     }
   }
-  return { marks, excerptMarks };
+  return { marks, excerptMarks, previews: previewsOf(student, hides) };
 }
 
 // The same, for tools that label intros: what the intro reads like with the given kinds removed.
