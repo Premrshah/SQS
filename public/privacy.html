@@ -102,6 +102,7 @@
         <li>the full text of your introduction;</li>
         <li>any links and contact details you wrote in it;</li>
         <li>any links and contact details you add yourself on this site after signing in;</li>
+        <li>a note of which words of your introduction state your age and where you live, made when the introduction is filed, so that you can hide them (see Changing or deleting your data), and your choice if you do hide them;</li>
         <li>the date of the introduction and the ID of the Discord message, which is what the “Introduction” link points to;</li>
         <li>subject tags, chosen from what you wrote;</li>
         <li>for the people who run The Academy, a label saying they are Academy Staff;</li>
@@ -119,7 +120,7 @@
     <div class="main">
       <ul>
         <li>Only people who sign in with a Discord account that is in the server and holds the Sidequester role.</li>
-        <li>A signed-in member can read every entry: name, username, age, location, subjects, the introduction, links, the link back to your original message, and an “Add friend on Discord” link that opens your Discord profile. Your contact details are shown when a member asks for them on your entry.</li>
+        <li>A signed-in member can read every entry: name, username, age and location (unless you have hidden them), subjects, the introduction, links, the link back to your original message, and an “Add friend on Discord” link that opens your Discord profile. Your contact details are shown when a member asks for them on your entry.</li>
         <li>Your Discord ID is not printed on the page, but it is part of the address of the “Add friend on Discord” link, as it is of your profile in Discord itself. Anyone in the server can already find it there from your username.</li>
         <li>Members are never shown dates, and the site never shows anyone else’s list of likely matches. A member can share a picture of the first five people on their own list (see Matching).</li>
         <li>I can see everything in the catalog.</li>
@@ -156,7 +157,7 @@
     <div class="main">
       <ul>
         <li><strong>Cloudflare</strong> holds the live catalog. Each time the catalog changes, the previous version is kept there as a backup. Backups do not expire.</li>
-        <li><strong>Cloudflare</strong> also holds the links and contact details members add themselves, and random session IDs that have been signed out, in a separate database. The session IDs are not stored with Discord IDs, stop being checked when their cookies expire, and are cleaned up during later sign-outs. That database is not part of the backups above, but Cloudflare keeps its own recoverable history of it for up to 30 days.</li>
+        <li><strong>Cloudflare</strong> also holds the links and contact details members add themselves, whether they hide their age or location, and random session IDs that have been signed out, in a separate database. The session IDs are not stored with Discord IDs, stop being checked when their cookies expire, and are cleaned up during later sign-outs. That database is not part of the backups above, but Cloudflare keeps its own recoverable history of it for up to 30 days.</li>
         <li><strong>My computer</strong> holds a working copy while I update the catalog, the per-pair numbers from Jev, and the assistant’s own record of the work it did, which includes the introductions it read.</li>
       </ul>
       <p>Four other companies handle some of this, each under its own terms: <a href="https://discord.com/privacy" target="_blank" rel="noopener noreferrer">Discord</a> (sign-in, and your original messages), <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare</a> (hosting and storage), <a href="https://typesafe.ai/legal/privacy-policy" target="_blank" rel="noopener noreferrer">TypeSafe AI</a> (matching) and <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic</a> (the assistant that files introductions).</p>
@@ -171,7 +172,7 @@
       <ul>
         <li>your entry in the live catalog, and your place in every other member’s list of matches;</li>
         <li>the same, from every backup;</li>
-        <li>the links and contact details you added yourself;</li>
+        <li>the links and contact details you added yourself, and your choice to hide your age or location;</li>
         <li>the working copy on my computer, and the Jev numbers for every pair you were part of.</li>
       </ul>
       <p>One thing is kept: your Discord ID, on a do-not-list list stored with the catalog and its backups, so that the next update does not add you back.</p>
@@ -186,6 +187,7 @@
         <li>anything another member already copied or saved.</li>
       </ul>
       <h3>Smaller changes</h3>
+      <p>You can hide your age or your location yourself: on your own entry, press “Hide” next to it. It is then taken from under your name, the words that state it are taken out of your introduction as the site shows it, and searching no longer finds it. Press “Show” to bring it back. This changes what other members see on the site and nothing else: the full introduction stays stored and in the backups, it is still what is sent for matching, and your message in Discord is untouched. Only the words that state your age or where you live are taken out; other things you wrote, such as the name of a school or a school year, stay. If you want those gone too, or want something removed for good, ask me.</p>
       <p>Links and contact details you added yourself can be removed by you on this site at any time. If you only want something else corrected or taken out, tell me by email or on Discord and I will change your entry. Earlier versions of it stay in the backups; ask for deletion if you want those gone as well.</p>
       <p>Editing or deleting your introduction in Discord does not change the catalog by itself. Neither does leaving the server or losing the role: that ends your access, but your entry stays until you ask for it to be removed.</p>
     </div>

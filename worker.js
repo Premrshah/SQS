@@ -4,7 +4,7 @@
 // they are a member of the server. The directory itself lives in Workers KV, never
 // in this repository.
 
-import { cleanAdditions, detailView, listView, ownEntryId, ownIntroLinks, ownSummary, versionOf } from './public-view.js';
+import { cleanAdditions, cleanHide, detailView, listView, ownEntryId, ownIntroLinks, ownSummary, versionOf } from './public-view.js';
 
 const SESSION_COOKIE = 'sqs_session';
 const STATE_COOKIE = 'sqs_oauth_state';
@@ -151,11 +151,13 @@ async function database(env) {
   let ready = readyDatabases.get(env.DB);
   if (!ready) {
     ready = (async () => {
-      await env.DB.prepare('CREATE TABLE IF NOT EXISTS additions (member_id TEXT PRIMARY KEY, links TEXT NOT NULL, contact TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1)').run();
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS additions (member_id TEXT PRIMARY KEY, links TEXT NOT NULL, contact TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, hide TEXT NOT NULL DEFAULT '[]')").run();
       const columns = await env.DB.prepare('PRAGMA table_info(additions)').all();
-      if (!(columns.results || []).some((column) => column.name === 'revision')) {
+      const missing = (name) => !(columns.results || []).some((column) => column.name === name);
+      for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 1'], ['hide', "TEXT NOT NULL DEFAULT '[]'"]]) {
+        if (!missing(name)) continue;
         try {
-          await env.DB.prepare('ALTER TABLE additions ADD COLUMN revision INTEGER NOT NULL DEFAULT 1').run();
+          await env.DB.prepare(`ALTER TABLE additions ADD COLUMN ${name} ${definition}`).run();
         } catch (error) {
           // Another new Worker instance may have completed the same one-time migration first.
           if (!/duplicate column/i.test(String(error && error.message))) throw error;
@@ -178,10 +180,10 @@ async function additionsFor(env, memberIds) {
   try {
     const db = await database(env);
     const marks = memberIds.map(() => '?').join(', ');
-    const { results } = await db.prepare(`SELECT member_id, links, contact, revision FROM additions WHERE member_id IN (${marks})`).bind(...memberIds).all();
+    const { results } = await db.prepare(`SELECT member_id, links, contact, revision, hide FROM additions WHERE member_id IN (${marks})`).bind(...memberIds).all();
     for (const row of results || []) {
       try {
-        found.set(row.member_id, { links: JSON.parse(row.links), contact: JSON.parse(row.contact), revision: Number(row.revision) || 1 });
+        found.set(row.member_id, { links: JSON.parse(row.links), contact: JSON.parse(row.contact), revision: Number(row.revision) || 1, hide: cleanHide(JSON.parse(row.hide || '[]')) || [] });
       } catch {
         // An unreadable row is treated as nothing added.
       }
@@ -190,6 +192,27 @@ async function additionsFor(env, memberIds) {
     console.error('Could not read members\' additions:', error);
   }
   return found;
+}
+
+// Who has chosen to hide their age or location: a Map of Discord id -> ['age', 'location'].
+// Unlike additions, this fails closed. If it cannot be read the answer is null, and the view then
+// hides every age and location rather than show one that somebody turned off.
+async function hiddenChoices(env) {
+  const found = new Map();
+  if (!env.DB) return found;
+  try {
+    const db = await database(env);
+    const { results } = await db.prepare("SELECT member_id, hide FROM additions WHERE hide != '[]'").all();
+    for (const row of results || []) {
+      let kinds = null;
+      try { kinds = cleanHide(JSON.parse(row.hide)); } catch { /* unreadable: treated as hiding everything */ }
+      found.set(row.member_id, kinds || ['age', 'location']);
+    }
+    return found;
+  } catch (error) {
+    console.error('Could not read what members hide; hiding every age and location for this request:', error);
+    return null;
+  }
 }
 
 // One page of summaries: who matches the search, in the order asked for.
@@ -203,7 +226,7 @@ async function directory(request, env) {
     subject: asked.get('s'),
     sort: asked.get('sort'),
     page: asked.get('page'),
-  });
+  }, await hiddenChoices(env));
   const additions = await additionsFor(env, list.memberIds);
   // A member can add to their entry only if they have one of their own and there is somewhere to keep it.
   const canEdit = Boolean(env.DB && ownEntryId(doc, viewer));
@@ -220,15 +243,17 @@ async function entry(request, env) {
   const { version, doc } = await storedDirectory(request, env);
   // The page's list is out of date: it has to reload before a position means anything.
   if (asked.get('v') !== version) return json({ error: 'stale' }, 409);
-  const detail = detailView(doc, viewer, Number(key));
+  const detail = detailView(doc, viewer, Number(key), await hiddenChoices(env));
   if (!detail) return json({ error: 'not_found' }, 404);
   const additions = await additionsFor(env, [detail.memberId]);
   return json(detail.build(additions.get(detail.memberId)));
 }
 
-// A member replaces the links and contact details they added to their own entry. The body is the
-// complete new set: { links: [address, ...], contact: [{ label, value }, ...] }. Only the signed-in
-// member's own entry can be changed; whose entry that is comes from their session, never the body.
+// A member replaces the links and contact details they added to their own entry, and says whether
+// their age or location is hidden. The body is the complete new set:
+// { links: [address, ...], contact: [{ label, value }, ...], hide: ['age', 'location'] }. A body
+// without "hide" (a page opened before hiding existed) leaves that choice as it was. Only the
+// signed-in member's own entry can be changed; whose entry that is comes from their session, never the body.
 async function saveMine(request, env) {
   const { refusal, viewer } = await allow(request, env, env.DETAIL_LIMITER, 'edit');
   if (refusal) return refusal;
@@ -256,16 +281,22 @@ async function saveMine(request, env) {
 
   const db = await database(env);
   const { links, contact } = checked.value;
+  let hide = cleanHide(body.hide);
+  if (!hide) {
+    // Not said: keep what is stored.
+    const kept = revision > 0 ? await db.prepare('SELECT hide FROM additions WHERE member_id = ?').bind(memberId).first() : null;
+    try { hide = cleanHide(JSON.parse((kept && kept.hide) || '[]')) || []; } catch { hide = ['age', 'location']; }
+  }
   let result = null;
   let nextRevision = 0;
-  if (links.length || contact.length) {
+  if (links.length || contact.length || hide.length) {
     if (revision === 0) {
-      result = await db.prepare('INSERT INTO additions (member_id, links, contact, revision) VALUES (?, ?, ?, 1) ON CONFLICT(member_id) DO NOTHING')
-        .bind(memberId, JSON.stringify(links), JSON.stringify(contact)).run();
+      result = await db.prepare('INSERT INTO additions (member_id, links, contact, hide, revision) VALUES (?, ?, ?, ?, 1) ON CONFLICT(member_id) DO NOTHING')
+        .bind(memberId, JSON.stringify(links), JSON.stringify(contact), JSON.stringify(hide)).run();
       nextRevision = 1;
     } else {
-      result = await db.prepare('UPDATE additions SET links = ?, contact = ?, revision = revision + 1 WHERE member_id = ? AND revision = ?')
-        .bind(JSON.stringify(links), JSON.stringify(contact), memberId, revision).run();
+      result = await db.prepare('UPDATE additions SET links = ?, contact = ?, hide = ?, revision = revision + 1 WHERE member_id = ? AND revision = ?')
+        .bind(JSON.stringify(links), JSON.stringify(contact), JSON.stringify(hide), memberId, revision).run();
       nextRevision = revision + 1;
     }
   } else if (revision > 0) {
@@ -275,7 +306,7 @@ async function saveMine(request, env) {
   if (result && Number(result.meta && result.meta.changes) !== 1) {
     return json({ error: 'stale', message: 'Your entry changed in another tab. The latest version has been reloaded.' }, 409);
   }
-  return json(ownSummary(doc, viewer, checked.value, nextRevision));
+  return json(ownSummary(doc, viewer, { ...checked.value, hide }, nextRevision));
 }
 
 function json(data, status = 200, headers = {}) {
