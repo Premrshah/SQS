@@ -147,16 +147,19 @@ async function baseDirectory(request, env) {
   return parsed;
 }
 
+let selectedDirectory;
 async function storedDirectory(request, env) {
   const base = await baseDirectory(request, env);
   if (!env.DB || base.doc.demo) return base;
   const db = await database(env);
-  const { results } = await db.prepare('SELECT * FROM catalog_messages ORDER BY posted, message_id').all();
-  if (!results.length) return base;
-  return {
-    version: base.version + '-' + versionOf(JSON.stringify(results)),
-    doc: includeMessages(base.doc, results),
-  };
+  const { results } = await db.prepare(`SELECT m.*, a.hide AS removed FROM catalog_messages AS m
+    LEFT JOIN additions AS a ON a.member_id = m.member_id ORDER BY m.posted, m.message_id`).all();
+  if (!results.length) { selectedDirectory = undefined; return base; }
+  const records = JSON.stringify(results);
+  if (selectedDirectory?.base === base && selectedDirectory.records === records) return selectedDirectory.value;
+  const value = { version: base.version + '-' + versionOf(records), doc: includeMessages(base.doc, results) };
+  selectedDirectory = { base, records, value };
+  return value;
 }
 
 // ---------- what members add to their own entries ----------

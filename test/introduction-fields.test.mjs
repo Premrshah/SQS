@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { introductionFields } from '../introduction-fields.js';
+import { includeMessages } from '../catalog-storage.js';
+import { listView, detailView } from '../public-view.js';
+
+test('files a self-introduction under the catalog subjects with stated facts and contacts', () => {
+  const parsed = introductionFields("Hello, I’m Dani, 16, based in Montréal! I build quadcopters and embedded systems. " +
+    "I am in 10th grade. I enjoy music. My email is hello@example.org.\nhttps://example.org\nGitHub: github.com/example\nInstagram: @example");
+  assert.equal(parsed.name, 'Dani');
+  assert.equal(parsed.age, 16);
+  assert.equal(parsed.location, 'Montréal');
+  assert.equal(parsed.grade, 'Grade 10');
+  assert.deepEqual(parsed.subjects, ['Robotics','Hardware','Music']);
+  assert.deepEqual(parsed.links.map(l => l.label), ['example.org','GitHub']);
+  assert.deepEqual(parsed.contact, [{label:'Email',value:'hello@example.org'}, {label:'Instagram',value:'@example'}]);
+});
+
+test('reads field labels, first-person language and separate message paragraphs', () => {
+  const facts = introductionFields('Name: Léa\nAge: 18\nLocation: Lyon\nGrade: 12\nSubjects: Design, History');
+  assert.deepEqual([facts.name,facts.age,facts.location,facts.grade], ['Léa',18,'Lyon','Grade 12']);
+  assert.deepEqual(facts.subjects,['Design','History']);
+  const intro = introductionFields("hey, i'm alex, 17, from utah.\n\nI just turned 17! I don’t work in finance but I’m interested in film.");
+  assert.deepEqual([intro.name,intro.age,intro.location,intro.subjects],['alex',17,'utah',['Film']]);
+  assert.equal(introductionFields("I'm a high school senior based in Toronto.").location, 'Toronto');
+  assert.equal(introductionFields("I'm Ren. I live in Reno. Call me at +1 202-555-0123.").name,'Ren');
+  assert.equal(introductionFields("I'm building an app!").name,null);
+});
+
+test('leaves school years, other people and incidental numbers out of personal fields', () => {
+  const facts = introductionFields("I'm learning software engineering. My sister is 15 and lives in Seattle. " +
+    "My team is based in Oslo. I've mentored 17 people. I graduate in 2028. My mentor's email is mentor@example.org.");
+  assert.deepEqual([facts.name,facts.age,facts.location,facts.grade,facts.contact], [null,null,null,null,[]]);
+  assert.equal(introductionFields("I'm 18 months into this project.").age,null);
+  assert.equal(introductionFields("I'm 17. I am 19.").age,null);
+  assert.deepEqual(introductionFields('https://robotics.example.org/my-hardware\ncontact@example.org').subjects,[]);
+  assert.equal(introductionFields("I'm from a family of engineers.").location,null);
+});
+
+test('old and split saved messages are filed without overwriting reviewed profiles', () => {
+  const rows = [
+    {member_id:'10',message_id:'51',username:'demo',name:'Screen Name',posted:'2026-01-01',intro:"Hello, I'm Rémy, 17, from Lyon."},
+    {member_id:'10',message_id:'52',username:'demo',name:'Screen Name',posted:'2026-01-02',intro:'I enjoy art and robotics. https://example.org'},
+  ];
+  const base = {students:[]};
+  const merged = includeMessages(base,rows);
+  const page = listView(merged,{}, {subject:'Robotics'}).build();
+  assert.equal(page.matched,1);
+  assert.deepEqual([page.entries[0].name,page.entries[0].age,page.entries[0].location],['Rémy',17,'Lyon']);
+  assert.ok(page.entries[0].links.some(l=>l.url==='https://example.org/'));
+  assert.equal(detailView(merged,{},0).build().intro,rows.map(r=>r.intro).join('\n\n'));
+  const reviewed = {students:[{id:'10',name:'Reviewed',age:null,location:null,subjects:['Robotics'],intro:'Reviewed text',messageIds:['51']}]};
+  const combined = includeMessages(reviewed,rows);
+  assert.equal(combined.students[0].name,'Reviewed');
+  assert.equal(combined.students[0].age,null);
+  assert.deepEqual(combined.students[0].subjects,['Robotics','Art']);
+  assert.equal(reviewed.students[0].messageIds.length,1);
+  const withheld = includeMessages(base,rows.map(r=>({...r,removed:'["age"]'})));
+  assert.equal(withheld.students[0].age,null);
+  assert.equal(includeMessages({students:[],optOut:['10']},rows).students.length,0);
+});

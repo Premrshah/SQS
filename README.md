@@ -134,8 +134,13 @@ as Worker secrets. Deploy the Worker, then set the application’s Interactions 
 Register the command with `node --env-file=.dev.vars scripts/register-command.mjs`. Open the printed
 account-install link. In the configured introductions channel, open a message’s Apps menu and select
 **Save to catalog**. An ephemeral reply confirms whether the message was saved. Only the configured
-operator can save. Selected texts are searchable in the catalog and grouped by author. Bulk imports
-control curated fields, subject tags and peer rankings.
+operator can save. The catalog groups selected messages by author and files their stated first name, age, school year,
+location, links and contact details. It uses the Discord display name when the text does not identify
+a first name. Topic names and related terms in the introduction feed the same subject filters as
+the bulk directory. The Worker reads the saved text locally, so older selections get the same
+treatment and no additional copy of the extracted personal fields is stored. Curated identity fields
+on an existing entry take precedence. Selections from an author with a recorded privacy choice are
+declined. Peer rankings are calculated separately by the bulk matching process.
 
 ## Profile updates
 

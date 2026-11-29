@@ -62,9 +62,14 @@ async function saveSelection(request, env, action, readDirectory, database) {
   const db = await database(env);
   const result = await db.prepare(`INSERT INTO catalog_messages (message_id, member_id, username, name, intro, posted)
     SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM catalog_omissions WHERE member_id = ?)
+    AND NOT EXISTS (SELECT 1 FROM additions WHERE member_id = ? AND hide != '[]')
     ON CONFLICT(message_id) DO NOTHING`)
-    .bind(target, m.author.id, m.author.username, m.author.global_name || m.author.username, m.content, m.timestamp, m.author.id).run();
+    .bind(target, m.author.id, m.author.username, m.author.global_name || m.author.username, m.content, m.timestamp, m.author.id, m.author.id).run();
   if (result.meta.changes) return 'Saved to catalog.';
   const exists = await db.prepare('SELECT message_id FROM catalog_messages WHERE message_id = ?').bind(target).first();
-  return exists ? 'Already in the catalog.' : 'This entry is unavailable.';
+  if (exists) return 'Already in the catalog.';
+  const choice = await db.prepare('SELECT hide FROM additions WHERE member_id = ? AND NOT EXISTS (SELECT 1 FROM catalog_omissions WHERE member_id = ?)').bind(m.author.id, m.author.id).first();
+  return choice?.hide && choice.hide !== '[]'
+    ? 'This member has a privacy choice on their entry. Their message was not imported.'
+    : 'This entry is unavailable.';
 }

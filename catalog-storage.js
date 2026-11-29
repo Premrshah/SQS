@@ -1,3 +1,5 @@
+import { introductionFields } from './introduction-fields.js';
+
 // Selected Discord messages and member posts live outside the bulk directory import.
 export const catalogSchema = [
   'CREATE TABLE IF NOT EXISTS catalog_omissions (member_id TEXT PRIMARY KEY)',
@@ -12,16 +14,37 @@ export function includeMessages(base, messages) {
   const students = new Map(base.students.map(student => [student.id, student]));
   const filed = new Set(base.students.flatMap(student => student.messageIds || []));
   const omitted = new Set(base.optOut || []);
+  const byAuthor = new Map();
   for (const row of messages) {
     if (filed.has(row.message_id) || omitted.has(row.member_id) || omitted.has(row.username)) continue;
-    const existing = students.get(row.member_id);
-    const student = existing || {
-      id: row.member_id, discord: row.username, name: row.name, posted: row.posted,
-      intro: '', subjects: [], messageIds: [],
-    };
-    students.set(student.id, {
-      ...student, messageIds: [...(student.messageIds || []), row.message_id],
-      selectedIntro: [student.selectedIntro, row.intro].filter(Boolean).join('\n\n'),
+    filed.add(row.message_id);
+    const batch = byAuthor.get(row.member_id) || [];
+    batch.push(row);
+    byAuthor.set(row.member_id, batch);
+  }
+  for (const [id, batch] of byAuthor) {
+    const first = batch[0];
+    const existing = students.get(id);
+    const text = batch.map(row => row.intro).join('\n\n');
+    // A selected message has no hand-reviewed redaction labels. Keep its derived
+    // fields behind the same privacy boundary as its full text.
+    const privateSelection = batch.some(row => row.removed != null && row.removed !== '[]');
+    const fields = privateSelection ? {} : introductionFields(text);
+    const student = existing || { id, discord: first.username, name: fields.name || first.name,
+      age: fields.age ?? null, grade: fields.grade || null, location: fields.location || null,
+      posted: first.posted, intro: '' };
+    const links = [...(student.links || [])];
+    for (const link of fields.links || []) {
+      if (!links.some(item => item.url.replace(/\/$/, '') === link.url.replace(/\/$/, ''))) links.push(link);
+    }
+    const contact = [...(student.contact || [])];
+    for (const item of fields.contact || []) {
+      if (!contact.some(old => old.value.toLowerCase() === item.value.toLowerCase())) contact.push(item);
+    }
+    students.set(id, {
+      ...student, links, contact, subjects: [...new Set([...(student.subjects || []), ...(fields.subjects || [])])],
+      messageIds: [...(student.messageIds || []), ...batch.map(row => row.message_id)],
+      selectedIntro: text,
     });
   }
   return { ...base, students: [...students.values()] };

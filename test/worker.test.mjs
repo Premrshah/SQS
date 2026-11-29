@@ -1065,7 +1065,7 @@ test('a selected introduction is published once, grouped by author and restricte
   });
   const target = '10000000000000004';
   const msg = { id: target, channel_id: channel, type: 0, author: { id: author, username: 'fictional', global_name: 'Fictional' },
-    content: 'I like ceramics.', timestamp: '2026-07-01T00:00:00Z' };
+    content: "I'm Ellis, 18, based in Oslo. I like ceramics and robotics. https://example.org", timestamp: '2026-07-01T00:00:00Z' };
   const action = { application_id: env.DISCORD_CLIENT_ID, type: 2, token: 'fixture', guild_id: GUILD, channel_id: channel,
     authorizing_integration_owners: { '1': operator }, member: { user: { id: operator }, roles: [] },
     data: { name: 'Save to catalog', type: 3, target_id: target, resolved: { messages: { [target]: msg } } },
@@ -1103,13 +1103,23 @@ test('a selected introduction is published once, grouped by author and restricte
   await sendAction({ ...action, data: { ...action.data, target_id: next, resolved: { messages: { [next]: second } } } });
   const list = await (await get(env, '/api/directory?q=sculpt', viewer)).json();
   assert.equal(list.total, 1);
+  const topicPage = await (await get(env, '/api/directory?s=Robotics', viewer)).json();
+  assert.equal(topicPage.matched, 1);
+  const filed = topicPage.entries[0];
+  assert.deepEqual([filed.name, filed.age, filed.location], ['Ellis', 18, 'Oslo']);
+  assert.equal(filed.links[0].url, 'https://example.org/');
   assert.equal(list.entries[0].excerpt, msg.content + '\n\n' + second.content);
   assert.equal(list.entries[0].introUrl, 'https://discord.com/channels/' + GUILD + '/' + channel + '/' + target);
   await env.DB.prepare("INSERT INTO additions(member_id, links, contact, hide) VALUES (?, '[]', '[]', ?)").bind(author, '["location"]').run();
   const hidden = await (await get(env, '/api/directory?q=sculpt', viewer)).json();
   assert.equal(hidden.matched, 0);
-  const detail = await (await get(env, '/api/entry?key=' + list.entries[0].key + '&v=' + list.version, viewer)).json();
+  assert.equal((await get(env, '/api/entry?key=' + list.entries[0].key + '&v=' + list.version, viewer)).status, 409);
+  const detail = await (await get(env, '/api/entry?key=' + list.entries[0].key + '&v=' + hidden.version, viewer)).json();
   assert.equal(detail.intro, '');
+  const later = { ...second, id: '10000000000000006', content: 'Another introduction.' };
+  await sendAction({ ...action, data: { ...action.data, target_id: later.id, resolved: { messages: { [later.id]: later } } } });
+  assert.match(replies.pop(), /was not imported/);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM catalog_messages').first()).n, 2);
   await env.DB.prepare('INSERT INTO catalog_omissions(member_id) VALUES (?)').bind(author).run();
   await env.DB.prepare('DELETE FROM catalog_messages WHERE member_id = ?').bind(author).run();
   await sendAction(action);
